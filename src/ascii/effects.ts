@@ -17,12 +17,13 @@ export interface AsciiEffectDescriptorMeta {
   controls: Array<{
     id: string;
     label: string;
-    type: 'slider' | 'select' | 'toggle';
+    type: 'slider' | 'select' | 'toggle' | 'color';
     min?: number;
     max?: number;
     step?: number;
     options?: Array<{ value: string; label: string }>;
     defaultValue: number | string | boolean;
+    unit?: string;
   }>;
 }
 
@@ -37,6 +38,46 @@ export const ASCII_EFFECT_DESCRIPTORS: AsciiEffectDescriptorMeta[] = [
       { id: 'radius', label: 'Glow Radius', type: 'slider', min: 1, max: 16, step: 1, defaultValue: 4 },
       { id: 'intensity', label: 'Glow Intensity', type: 'slider', min: 0, max: 2, step: 0.05, defaultValue: 0.75 },
       { id: 'threshold', label: 'Threshold', type: 'slider', min: 0, max: 0.9, step: 0.05, defaultValue: 0.2 }
+    ]
+  },
+  {
+    id: 'ascii_neo_glow',
+    name: 'Neo Glow',
+    stage: 'pixel',
+    description: 'Directional cyan/amber cyber-streak glow with mirror, offset, stagger, falloff, and gleam.',
+    defaultParams: {
+      useGlowColor: false,
+      glowColor: '#00f0ff',
+      axis: 'horizontal',
+      mirror: true,
+      maxLength: 36,
+      offset: 0,
+      stagger: 25,
+      intensity: 0.85,
+      falloff: 1.6,
+      gleam: 0.35
+    },
+    controls: [
+      { id: 'useGlowColor', label: 'Use Glow Color', type: 'toggle', defaultValue: false },
+      { id: 'glowColor', label: 'Glow Color', type: 'color', defaultValue: '#00f0ff' },
+      {
+        id: 'axis',
+        label: 'Axis',
+        type: 'select',
+        defaultValue: 'horizontal',
+        options: [
+          { value: 'horizontal', label: 'Horizontal' },
+          { value: 'vertical', label: 'Vertical' },
+          { value: 'both', label: 'Both' }
+        ]
+      },
+      { id: 'mirror', label: 'Mirror', type: 'toggle', defaultValue: true },
+      { id: 'maxLength', label: 'Max Length', type: 'slider', min: 2, max: 120, step: 1, defaultValue: 36, unit: 'px' },
+      { id: 'offset', label: 'Offset', type: 'slider', min: 0, max: 40, step: 1, defaultValue: 0, unit: 'px' },
+      { id: 'stagger', label: 'Stagger', type: 'slider', min: 0, max: 100, step: 1, defaultValue: 25, unit: '%' },
+      { id: 'intensity', label: 'Intensity', type: 'slider', min: 0, max: 2, step: 0.05, defaultValue: 0.85 },
+      { id: 'falloff', label: 'Falloff', type: 'slider', min: 0.3, max: 4.0, step: 0.05, defaultValue: 1.6 },
+      { id: 'gleam', label: 'Gleam', type: 'slider', min: 0, max: 1, step: 0.05, defaultValue: 0.35 }
     ]
   },
   {
@@ -620,6 +661,171 @@ export function applyAsciiPixelEffects(
             rgba[i4 + 1] = Math.round(rgba[i4 + 1] * dim);
             rgba[i4 + 2] = Math.round(rgba[i4 + 2] * dim);
           }
+        }
+        break;
+      }
+
+      case 'ascii_neo_glow': {
+        const intensity = Math.max(0, numParam(p, 'intensity', 0.85));
+        if (intensity <= 0.001) break;
+        const useGlowColor = Boolean(p.useGlowColor);
+        const glowHex = strParam(p, 'glowColor', '#00f0ff');
+        const cleanHex = glowHex.replace('#', '').trim();
+        let tintR = 0, tintG = 240, tintB = 255;
+        if (cleanHex.length >= 6) {
+          const pr = parseInt(cleanHex.slice(0, 2), 16);
+          const pg = parseInt(cleanHex.slice(2, 4), 16);
+          const pb = parseInt(cleanHex.slice(4, 6), 16);
+          if (!Number.isNaN(pr) && !Number.isNaN(pg) && !Number.isNaN(pb)) {
+            tintR = pr; tintG = pg; tintB = pb;
+          }
+        }
+
+        const axis = strParam(p, 'axis', 'horizontal');
+        const doH = axis === 'horizontal' || axis === 'both';
+        const doV = axis === 'vertical' || axis === 'both';
+        const mirror = p.mirror !== false;
+        const maxLength = Math.max(2, Math.min(120, Math.round(numParam(p, 'maxLength', 36))));
+        const offsetPx = Math.max(0, Math.min(40, Math.round(numParam(p, 'offset', 0))));
+        const staggerFrac = clamp01(numParam(p, 'stagger', 25) / 100);
+        const falloff = Math.max(0.25, numParam(p, 'falloff', 1.6));
+        const gleam = clamp01(numParam(p, 'gleam', 0.35));
+
+        if (!splitCopy || splitCopy.length !== rgba.length) {
+          splitCopy = new Uint8ClampedArray(rgba.length);
+        }
+        splitCopy.set(rgba);
+
+        if (!glowBufR || glowBufR.length !== n) {
+          glowBufR = new Float32Array(n);
+          glowBufG = new Float32Array(n);
+          glowBufB = new Float32Array(n);
+          glowTmpR = new Float32Array(n);
+          glowTmpG = new Float32Array(n);
+          glowTmpB = new Float32Array(n);
+        }
+
+        const accR = glowBufR!;
+        const accG = glowBufG!;
+        const accB = glowBufB!;
+        accR.fill(0);
+        accG.fill(0);
+        accB.fill(0);
+
+        const src = splitCopy;
+        const axisScale = doH && doV ? 0.65 : 1.0;
+
+        // Horizontal streak sweeps
+        if (doH) {
+          for (let y = 0; y < height; y++) {
+            const lineStag = 1 - staggerFrac * 0.78 * hashCell(y, 17, 913);
+            const effLen = Math.max(2, maxLength * lineStag);
+            const decay = Math.pow(0.02, falloff / effLen);
+            const rowOff = y * width;
+
+            // +X direction
+            let cr = 0, cg = 0, cb = 0;
+            for (let x = 0; x < width; x++) {
+              const sIdx = (rowOff + x) * 4;
+              const sr = src[sIdx], sg = src[sIdx + 1], sb = src[sIdx + 2];
+              const lum = (0.2126 * sr + 0.7152 * sg + 0.0722 * sb) / 255;
+              const w = lum > 0.16 ? (lum - 0.16) / 0.84 : 0;
+              cr = Math.max(cr * decay, (useGlowColor ? tintR : sr) * w);
+              cg = Math.max(cg * decay, (useGlowColor ? tintG : sg) * w);
+              cb = Math.max(cb * decay, (useGlowColor ? tintB : sb) * w);
+              const dstX = x + offsetPx;
+              if (dstX < width) {
+                const di = rowOff + dstX;
+                accR[di] = Math.max(accR[di], cr * axisScale);
+                accG[di] = Math.max(accG[di], cg * axisScale);
+                accB[di] = Math.max(accB[di], cb * axisScale);
+              }
+            }
+
+            if (mirror) {
+              cr = 0; cg = 0; cb = 0;
+              for (let x = width - 1; x >= 0; x--) {
+                const sIdx = (rowOff + x) * 4;
+                const sr = src[sIdx], sg = src[sIdx + 1], sb = src[sIdx + 2];
+                const lum = (0.2126 * sr + 0.7152 * sg + 0.0722 * sb) / 255;
+                const w = lum > 0.16 ? (lum - 0.16) / 0.84 : 0;
+                cr = Math.max(cr * decay, (useGlowColor ? tintR : sr) * w);
+                cg = Math.max(cg * decay, (useGlowColor ? tintG : sg) * w);
+                cb = Math.max(cb * decay, (useGlowColor ? tintB : sb) * w);
+                const dstX = x - offsetPx;
+                if (dstX >= 0) {
+                  const di = rowOff + dstX;
+                  accR[di] = Math.max(accR[di], cr * axisScale);
+                  accG[di] = Math.max(accG[di], cg * axisScale);
+                  accB[di] = Math.max(accB[di], cb * axisScale);
+                }
+              }
+            }
+          }
+        }
+
+        // Vertical streak sweeps
+        if (doV) {
+          for (let x = 0; x < width; x++) {
+            const lineStag = 1 - staggerFrac * 0.78 * hashCell(x, 43, 521);
+            const effLen = Math.max(2, maxLength * lineStag);
+            const decay = Math.pow(0.02, falloff / effLen);
+
+            let cr = 0, cg = 0, cb = 0;
+            for (let y = 0; y < height; y++) {
+              const sIdx = (y * width + x) * 4;
+              const sr = src[sIdx], sg = src[sIdx + 1], sb = src[sIdx + 2];
+              const lum = (0.2126 * sr + 0.7152 * sg + 0.0722 * sb) / 255;
+              const w = lum > 0.16 ? (lum - 0.16) / 0.84 : 0;
+              cr = Math.max(cr * decay, (useGlowColor ? tintR : sr) * w);
+              cg = Math.max(cg * decay, (useGlowColor ? tintG : sg) * w);
+              cb = Math.max(cb * decay, (useGlowColor ? tintB : sb) * w);
+              const dstY = y + offsetPx;
+              if (dstY < height) {
+                const di = dstY * width + x;
+                accR[di] = Math.max(accR[di], cr * axisScale);
+                accG[di] = Math.max(accG[di], cg * axisScale);
+                accB[di] = Math.max(accB[di], cb * axisScale);
+              }
+            }
+
+            if (mirror) {
+              cr = 0; cg = 0; cb = 0;
+              for (let y = height - 1; y >= 0; y--) {
+                const sIdx = (y * width + x) * 4;
+                const sr = src[sIdx], sg = src[sIdx + 1], sb = src[sIdx + 2];
+                const lum = (0.2126 * sr + 0.7152 * sg + 0.0722 * sb) / 255;
+                const w = lum > 0.16 ? (lum - 0.16) / 0.84 : 0;
+                cr = Math.max(cr * decay, (useGlowColor ? tintR : sr) * w);
+                cg = Math.max(cg * decay, (useGlowColor ? tintG : sg) * w);
+                cb = Math.max(cb * decay, (useGlowColor ? tintB : sb) * w);
+                const dstY = y - offsetPx;
+                if (dstY >= 0) {
+                  const di = dstY * width + x;
+                  accR[di] = Math.max(accR[di], cr * axisScale);
+                  accG[di] = Math.max(accG[di], cg * axisScale);
+                  accB[di] = Math.max(accB[di], cb * axisScale);
+                }
+              }
+            }
+          }
+        }
+
+        // Composite Screen + Gleam flare core boost onto rgba while preserving alpha
+        for (let i = 0; i < n; i++) {
+          const i4 = i * 4;
+          const ar = accR[i];
+          const ag = accG[i];
+          const ab = accB[i];
+          const peak = Math.max(ar, ag, ab) / 255;
+          const gleamBoost = 1 + gleam * peak * peak * 1.45;
+          const gr = Math.min(255, ar * intensity * gleamBoost);
+          const gg = Math.min(255, ag * intensity * gleamBoost);
+          const gb = Math.min(255, ab * intensity * gleamBoost);
+
+          rgba[i4] = Math.min(255, Math.round(255 - ((255 - rgba[i4]) * (255 - gr)) / 255 + gr * gleam * 0.25));
+          rgba[i4 + 1] = Math.min(255, Math.round(255 - ((255 - rgba[i4 + 1]) * (255 - gg)) / 255 + gg * gleam * 0.25));
+          rgba[i4 + 2] = Math.min(255, Math.round(255 - ((255 - rgba[i4 + 2]) * (255 - gb)) / 255 + gb * gleam * 0.25));
         }
         break;
       }

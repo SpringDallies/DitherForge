@@ -199,7 +199,7 @@ export const Dropdown: React.FC<DropdownProps> = ({
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        closeDropdown(false);
+        closeDropdown(true);
       }
     };
     window.addEventListener('mousedown', handleClickOutside);

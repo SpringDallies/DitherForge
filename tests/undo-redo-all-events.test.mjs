@@ -1,6 +1,7 @@
 // @ts-check
 import assert from 'node:assert';
 import { useAppStore } from '../src/state/useAppStore.ts';
+import { DEFAULT_ASCII_SETTINGS } from '../src/ascii/index.ts';
 import { historyManager } from '../src/state/historyManager.ts';
 
 console.log('==================================================================');
@@ -239,7 +240,7 @@ assert.strictEqual(useAppStore.getState().renderMode, 'ascii', 'renderMode shoul
 useAppStore.getState().setAsciiSetting('cellWidth', 14);
 assert.strictEqual(useAppStore.getState().asciiSettings.cellWidth, 14);
 useAppStore.getState().undo();
-assert.strictEqual(useAppStore.getState().asciiSettings.cellWidth, 8, 'cellWidth should revert to default on undo');
+assert.strictEqual(useAppStore.getState().asciiSettings.cellWidth, DEFAULT_ASCII_SETTINGS.cellWidth, 'cellWidth should revert to default on undo');
 useAppStore.getState().redo();
 assert.strictEqual(useAppStore.getState().asciiSettings.cellWidth, 14, 'cellWidth should restore to 14 on redo');
 console.log('  PASS: ASCII renderMode and asciiSettings undo & redo verified');

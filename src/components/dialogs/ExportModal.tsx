@@ -10,7 +10,8 @@ import {
   downloadAnimatedVideo,
   downloadFrameSequenceZip,
   getExportCanvas,
-  renderFullResolutionAsciiGrid
+  renderFullResolutionAsciiGrid,
+  type ExportProgressPhase
 } from '../../utils/animationExport';
 import {
   copyAsciiGridText,
@@ -154,6 +155,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
   const [filename, setFilename] = useState<string>('ditherforge_export');
   const [isExportingSequence, setIsExportingSequence] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<number>(0);
+  const [exportPhase, setExportPhase] = useState<ExportProgressPhase>('dithering');
+  const [exportFrameCounts, setExportFrameCounts] = useState<{ current: number; total: number }>({
+    current: 0,
+    total: 0
+  });
+  const abortControllerRef = useRef<AbortController | null>(null);
   const [isCopied, setIsCopied] = useState<boolean>(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [uiSkin, setUiSkin] = useState<string>(() => {
@@ -169,6 +176,45 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
     window.addEventListener('ditherforge_settings_changed', syncSkin);
     return () => window.removeEventListener('ditherforge_settings_changed', syncSkin);
   }, []);
+
+  useEffect(() => {
+    if (!isExportingSequence) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<{ phase?: ExportProgressPhase; currentFrame?: number; totalFrames?: number; percent?: number }>(
+          'export:progress',
+          (ev) => {
+            if (!active || !ev.payload) return;
+            const p = ev.payload;
+            if (typeof p.percent === 'number') {
+              setExportProgress(Math.round(Math.max(0, Math.min(1, p.percent)) * 100));
+            }
+            if (typeof p.currentFrame === 'number' && typeof p.totalFrames === 'number') {
+              setExportFrameCounts({ current: p.currentFrame, total: p.totalFrames });
+            }
+            if (p.phase) {
+              setExportPhase(p.phase);
+            }
+          }
+        )
+      )
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      if (unlisten) {
+        try {
+          unlisten();
+        } catch {}
+      }
+    };
+  }, [isExportingSequence]);
 
   const addToast = useAppStore((state) => state.addToast);
   const renderMode = useAppStore((state) => state.renderMode);
@@ -261,6 +307,25 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
     }
   }, [isOpen]);
 
+  const handleCancelExport = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsExportingSequence(false);
+    setExportProgress(0);
+    setExportFrameCounts({ current: 0, total: 0 });
+  }, []);
+
+  const handleCloseModal = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsExportingSequence(false);
+    onClose();
+  }, [onClose]);
+
   useEffect(() => {
     if (!isOpen) {
       setPreviewPopupUrl(null);
@@ -281,7 +346,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
           setPreviewPopupUrl(null);
           return;
         }
-        onClose();
+        handleCloseModal();
       }
     };
     const handleDocClick = () => setOpenOptMenu(null);
@@ -291,7 +356,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('click', handleDocClick);
     };
-  }, [isOpen, onClose, previewPopupUrl, openOptMenu, uiSkin]);
+  }, [isOpen, handleCloseModal, previewPopupUrl, openOptMenu, uiSkin]);
 
   useEffect(() => {
     if (!isOpen || activeTab !== 'image') return;
@@ -609,68 +674,78 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
   };
 
   const handleExportImage = () => {
-    if (format === 'zip') {
+    if (format === 'zip' || format === 'gif' || format === 'mp4' || format === 'mov' || format === 'webm') {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      const ctrl = new AbortController();
+      abortControllerRef.current = ctrl;
       setIsExportingSequence(true);
       setExportProgress(0);
+      setExportPhase(format === 'gif' || format === 'zip' ? 'dithering' : 'decoding');
+      setExportFrameCounts({ current: 0, total: 0 });
+
+      const baseState = useAppStore.getState();
       const stateSnapshot = {
-        ...useAppStore.getState(),
-        imageFileName: filename.trim() || useAppStore.getState().imageFileName || 'ditherforge_export'
+        ...baseState,
+        imageFileName: filename.trim() || baseState.imageFileName || 'ditherforge_export'
       };
-      downloadFrameSequenceZip(stateSnapshot, {
-        scale: resolutionScale,
-        customFilename: filename.trim() || undefined,
-        onProgress: (p) => setExportProgress(Math.round(p * 100))
-      })
+
+      const onExportProgress = (
+        p: number,
+        frameIdx: number,
+        total: number,
+        phase?: ExportProgressPhase
+      ) => {
+        if (ctrl.signal.aborted) return;
+        setExportProgress(Math.round(Math.max(0, Math.min(1, p)) * 100));
+        setExportFrameCounts({ current: frameIdx, total });
+        if (phase) setExportPhase(phase);
+      };
+
+      const jobPromise =
+        format === 'zip'
+          ? downloadFrameSequenceZip(stateSnapshot, {
+              scale: resolutionScale,
+              customFilename: filename.trim() || undefined,
+              onProgress: onExportProgress,
+              signal: ctrl.signal
+            })
+          : format === 'gif'
+          ? downloadAnimatedGif(stateSnapshot, onExportProgress, {
+              signal: ctrl.signal,
+              customFilename: filename.trim() || undefined
+            })
+          : downloadAnimatedVideo(
+              stateSnapshot,
+              format,
+              onExportProgress,
+              filename.trim() || undefined,
+              ctrl.signal
+            );
+
+      jobPromise
         .then(() => {
-          addToast('Frame sequence exported to Downloads folder', 'success');
+          if (ctrl.signal.aborted) return;
+          addToast(
+            format === 'zip'
+              ? 'Frame sequence exported to Downloads folder'
+              : 'Exported to Downloads folder',
+            'success'
+          );
+          abortControllerRef.current = null;
           setIsExportingSequence(false);
           onClose();
         })
         .catch((err) => {
-          console.error('Frame sequence export failed:', err);
-          addToast('Frame sequence export failed', 'error');
+          abortControllerRef.current = null;
           setIsExportingSequence(false);
-        });
-      return;
-    }
-
-    if (format === 'gif') {
-      const stateSnapshot = {
-        ...useAppStore.getState(),
-        imageFileName: filename.trim() || useAppStore.getState().imageFileName || 'ditherforge_export'
-      };
-      downloadAnimatedGif(stateSnapshot)
-        .then(() => addToast('Exported to Downloads folder', 'success'))
-        .catch((err) => {
-          console.error('GIF export failed:', err);
-          addToast('GIF export failed', 'error');
-        });
-      onClose();
-      return;
-    }
-
-    if (format === 'mp4' || format === 'mov' || format === 'webm') {
-      setIsExportingSequence(true);
-      setExportProgress(0);
-      const stateSnapshot = {
-        ...useAppStore.getState(),
-        imageFileName: filename.trim() || useAppStore.getState().imageFileName || 'ditherforge_export'
-      };
-      downloadAnimatedVideo(
-        stateSnapshot,
-        format,
-        (p) => setExportProgress(Math.round(p * 100)),
-        filename.trim() || undefined
-      )
-        .then(() => {
-          addToast('Exported to Downloads folder', 'success');
-          setIsExportingSequence(false);
-          onClose();
-        })
-        .catch((err) => {
-          console.error('Video export failed:', err);
-          addToast('Video export failed', 'error');
-          setIsExportingSequence(false);
+          if (err?.name === 'AbortError' || ctrl.signal.aborted) {
+            addToast('Export cancelled', 'info');
+            return;
+          }
+          console.error('Export failed:', err);
+          addToast(`${format.toUpperCase()} export failed`, 'error');
         });
       return;
     }
@@ -743,6 +818,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
   const activeExportId: ExportOptionId =
     activeTab === 'text' ? 'txt' : activeTab === 'vector' ? 'svg' : format;
 
+  const phaseLabelMap: Record<ExportProgressPhase, string> = {
+    decoding: 'Decoding frames…',
+    dithering: 'Dithering frames…',
+    encoding: format === 'gif' ? 'Encoding GIF…' : format === 'zip' ? 'Packaging ZIP…' : 'Encoding video…'
+  };
+  const phaseLabel = phaseLabelMap[exportPhase] || 'Exporting…';
+
   if (uiSkin === 'terminal') {
     const showScale = ['png', 'jpg', 'webp', 'zip'].includes(activeExportId);
     const activeLabel = EXPORT_AS_OPTIONS.find((o) => o.id === activeExportId)?.label || activeExportId.toUpperCase();
@@ -751,8 +833,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
       <TerminalWindow
         title="Export.exe"
         isOpen={isOpen}
-        onClose={onClose}
-        defaultSize={{ w: 430, h: 184 }}
+        onClose={handleCloseModal}
+        defaultSize={{ w: 430, h: isExportingSequence ? 222 : 184 }}
         minSize={{ w: 300, h: 164 }}
         disableResize={openOptMenu !== null}
         backgroundUrl={exeBgUrl}
@@ -766,6 +848,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
             type="text"
             className="export-exe-input"
             value={filename}
+            disabled={isExportingSequence}
             onChange={(e) => setFilename(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && hasSourceCanvas && !isExportingSequence) {
@@ -777,8 +860,27 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
           />
         </div>
 
+        {isExportingSequence && (
+          <div className="export-exe-progress-box">
+            <div className="export-exe-progress-meta">
+              <span>{phaseLabel}</span>
+              <span>
+                {exportFrameCounts.total > 0
+                  ? `${exportFrameCounts.current}/${exportFrameCounts.total} · ${exportProgress}%`
+                  : `${exportProgress}%`}
+              </span>
+            </div>
+            <div className="export-exe-progress-track">
+              <div
+                className="export-exe-progress-fill"
+                style={{ width: `${exportProgress}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         <div
-          className={`export-exe-action-bar ${!hasSourceCanvas || isExportingSequence ? 'disabled' : ''}`}
+          className={`export-exe-action-bar ${!hasSourceCanvas ? 'disabled' : ''} ${isExportingSequence ? 'exporting' : ''}`}
           role="button"
           tabIndex={0}
           onClick={() => {
@@ -801,7 +903,21 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
           </span>
 
           <div className="export-exe-options">
-            {showScale && (
+            {isExportingSequence && (
+              <div className="export-exe-opt-wrap" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  className="export-exe-opt-link export-exe-cancel-link"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleCancelExport();
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+            {showScale && !isExportingSequence && (
               <div className="export-exe-opt-wrap" onClick={(e) => e.stopPropagation()}>
                 <button
                   type="button"
@@ -871,7 +987,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
   }
 
   return createPortal(
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={handleCloseModal}>
       <div
         className="export-dialog"
         data-df-modal="export"
@@ -888,8 +1004,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
               {uiSkin === 'terminal' ? 'Export As' : 'Export'}
             </span>
           </div>
-          <Tooltip text="Close dialog">
-            <button className="tool-icon-btn" onClick={onClose} aria-label="Close dialog">
+          <Tooltip text={isExportingSequence ? 'Cancel & close' : 'Close dialog'}>
+            <button className="tool-icon-btn" onClick={handleCloseModal} aria-label="Close dialog">
               <X size={16} />
             </button>
           </Tooltip>
@@ -962,6 +1078,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
                         { id: 'jpg', label: 'JPG', hint: 'Web Compressed' },
                         { id: 'webp', label: 'WebP', hint: 'Modern Lightweight' },
                         { id: 'gif', label: 'GIF', hint: 'Animated / Multi-Frame' },
+                        { id: 'mp4', label: 'MP4', hint: 'H.264 Video' },
+                        { id: 'mov', label: 'MOV', hint: 'QuickTime Video' },
+                        { id: 'webm', label: 'WebM', hint: 'VP9 / VP8 Video' },
                         { id: 'zip', label: 'PNG Sequence (ZIP)', hint: 'All Animation Frames' }
                       ]}
                     />
@@ -1272,11 +1391,39 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
               {copyError}
             </div>
           )}
+
+          {isExportingSequence && (
+            <div className="df-export-progress-panel" role="status" aria-live="polite">
+              <div className="df-export-progress-header">
+                <span className="df-export-progress-phase">{phaseLabel}</span>
+                <span className="df-export-progress-stats">
+                  {exportFrameCounts.total > 0
+                    ? `${exportFrameCounts.current} / ${exportFrameCounts.total} frames · ${exportProgress}%`
+                    : `${exportProgress}%`}
+                </span>
+              </div>
+              <div className="df-export-progress-track">
+                <div
+                  className="df-export-progress-fill"
+                  style={{ width: `${exportProgress}%` }}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Modal Footer */}
         <div className="export-footer-actions">
-          {(activeTab === 'image' || activeTab === 'text') && (
+          {isExportingSequence && (
+            <button
+              type="button"
+              className="action-btn df-export-cancel-btn"
+              onClick={handleCancelExport}
+            >
+              Cancel Export
+            </button>
+          )}
+          {(activeTab === 'image' || activeTab === 'text') && !isExportingSequence && (
             <button
               type="button"
               className="action-btn"
@@ -1308,8 +1455,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
               else if (activeTab === 'vector') handleExportVector();
             }}
             style={{
-              background: 'var(--accent-primary)',
-              color: 'var(--text-on-accent)',
               borderRadius: '10px',
               fontWeight: 600,
               border: 'none',

@@ -15,6 +15,8 @@ import { getStoredSettings } from './SettingsDialog';
 // @ts-ignore
 import { ALGORITHM_REGISTRY } from '../../dither-engine/algorithms.js';
 import { LEGACY_ALGORITHM_REGISTRY } from '../../algorithms/legacy';
+import { GLYPHFORGE_ALGORITHM_REGISTRY } from '../../algorithms/glyphforge';
+import { CUSTOM_ALGORITHM_REGISTRY } from '../../algorithms/custom';
 import {
   X,
   UploadCloud,
@@ -33,7 +35,7 @@ interface BatchProcessingModalProps {
   onClose: () => void;
 }
 
-const ALL_ALGORITHMS: any[] = [...ALGORITHM_REGISTRY, ...LEGACY_ALGORITHM_REGISTRY];
+const ALL_ALGORITHMS: any[] = [...ALGORITHM_REGISTRY, ...LEGACY_ALGORITHM_REGISTRY, ...GLYPHFORGE_ALGORITHM_REGISTRY, ...CUSTOM_ALGORITHM_REGISTRY];
 
 export const BatchProcessingModal: React.FC<BatchProcessingModalProps> = ({
   isOpen,

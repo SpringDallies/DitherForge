@@ -85,11 +85,13 @@ assert.strictEqual(useAppStore.getState().customCharsets.length, 1);
 console.log('  PASS: deleteCustomCharset removed selected custom set');
 
 // Built-ins immutable check
+const initialBuiltinCount = BUILTIN_ASCII_CHARSETS.length;
+assert.ok(initialBuiltinCount >= 48, `Expected at least 48 built-in charsets, got ${initialBuiltinCount}`);
 const builtinIds = new Set(BUILTIN_ASCII_CHARSETS.map((b) => b.id));
 assert.ok(builtinIds.has('classic_standard'), 'Built-in classic_standard exists');
 store.deleteCustomCharset('classic_standard'); // Must not delete built-in!
-assert.strictEqual(BUILTIN_ASCII_CHARSETS.length, 48, 'Built-in sets are immutable and cannot be deleted');
-console.log('  PASS: Built-in 48 character sets cannot be modified or deleted');
+assert.strictEqual(BUILTIN_ASCII_CHARSETS.length, initialBuiltinCount, 'Built-in sets are immutable and cannot be deleted');
+console.log(`  PASS: Built-in ${initialBuiltinCount} character sets cannot be modified or deleted`);
 
 // -------------------------------------------------------------
 // Test 3: JSON Round-Trip Import / Export & Conflict Resolution

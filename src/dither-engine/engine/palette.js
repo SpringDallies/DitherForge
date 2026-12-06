@@ -34,6 +34,13 @@ export function redmeanDistSq(r1, g1, b1, r2, g2, b2) {
   return (2 + rBar / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rBar) / 256) * db * db;
 }
 
+export function fastEuclideanDistSq(r1, g1, b1, r2, g2, b2) {
+  const dr = r1 - r2;
+  const dg = g1 - g2;
+  const db = b1 - b2;
+  return dr * dr + dg * dg + db * db;
+}
+
 export function colorDistSq(r1, g1, b1, r2, g2, b2) {
   return redmeanDistSq(r1, g1, b1, r2, g2, b2);
 }
@@ -47,20 +54,25 @@ export class FastPaletteLUT {
    */
   constructor(palette, optionsOrBias = 0.5) {
     let bias = 0.5;
+    let fastMode = false;
     if (typeof optionsOrBias === 'number') {
       bias = optionsOrBias;
-    } else if (optionsOrBias && optionsOrBias.threshold !== undefined) {
-      bias = Number(optionsOrBias.threshold);
+    } else if (optionsOrBias) {
+      if (optionsOrBias.threshold !== undefined) {
+        bias = Number(optionsOrBias.threshold);
+      }
+      fastMode = optionsOrBias.colorMatching === 'fast' || optionsOrBias.fastColorMatch === true;
     }
     if (bias > 1.0) bias = bias / 100;
     const thresholdBias = isNaN(bias) ? 0.5 : Math.max(0.0, Math.min(1.0, bias));
     const roundedBias = Math.round(thresholdBias * 1000) / 1000;
-    const cacheKey = `${roundedBias}::${palette.map(c => c.slice(0, 3).join(',')).join('|')}`;
+    const cacheKey = `${roundedBias}:${fastMode ? 1 : 0}::${palette.map(c => c.slice(0, 3).join(',')).join('|')}`;
     const cached = FastPaletteLUT.cache.get(cacheKey);
     if (cached) return cached;
 
     this.rawPalette = parsePalette(palette);
     this.paletteSize = this.rawPalette.length;
+    this.fastMode = fastMode;
     this.luminances = this.rawPalette.map(c => getLuminance(c[0], c[1], c[2]));
     this.thresholdBias = thresholdBias;
 
@@ -81,8 +93,11 @@ export class FastPaletteLUT {
     }
     this.isTonalRamp = isMono;
 
-    // 32x32x32 Fast Redmean Lookup Table for instant O(1) 3D nearest matches
+    // Precompute 5-bit-per-channel 3D RGB LUT (32x32x32 = 32,768 entries)
+    // Stores both nearest RGB triplet (`table`) and exact palette index (`indexTable`).
     this.table = new Uint8Array(32 * 32 * 32 * 3);
+    this.indexTable = new Uint8Array(32 * 32 * 32);
+    const distFn = fastMode ? fastEuclideanDistSq : redmeanDistSq;
     for (let r = 0; r < 32; r++) {
       const rVal = (r << 3) + 4;
       for (let g = 0; g < 32; g++) {
@@ -90,33 +105,44 @@ export class FastPaletteLUT {
         for (let b = 0; b < 32; b++) {
           const bVal = (b << 3) + 4;
           let minDist = Infinity;
+          let bestIdx = 0;
           let best = this.rawPalette[0];
           for (let i = 0; i < this.paletteSize; i++) {
             const p = this.rawPalette[i];
-            const d = redmeanDistSq(rVal, gVal, bVal, p[0], p[1], p[2]);
+            const d = distFn(rVal, gVal, bVal, p[0], p[1], p[2]);
             if (d < minDist) {
               minDist = d;
+              bestIdx = i;
               best = p;
             }
           }
-          const idx = (r * 1024 + g * 32 + b) * 3;
+          const cellIdx = (r << 10) | (g << 5) | b;
+          this.indexTable[cellIdx] = bestIdx;
+          const idx = cellIdx * 3;
           this.table[idx] = best[0];
           this.table[idx + 1] = best[1];
           this.table[idx + 2] = best[2];
         }
       }
     }
-    if (FastPaletteLUT.cache.size >= 24) {
+    if (FastPaletteLUT.cache.size >= 64) {
       FastPaletteLUT.cache.delete(FastPaletteLUT.cache.keys().next().value);
     }
     FastPaletteLUT.cache.set(cacheKey, this);
+  }
+
+  inlineIndex(r, g, b) {
+    const ir = (r < 0 ? 0 : r > 255 ? 255 : r) >> 3;
+    const ig = (g < 0 ? 0 : g > 255 ? 255 : g) >> 3;
+    const ib = (b < 0 ? 0 : b > 255 ? 255 : b) >> 3;
+    return this.indexTable[(ir << 10) | (ig << 5) | ib];
   }
 
   findNearest(r, g, b) {
     const ir = Math.max(0, Math.min(31, Math.round(r) >> 3));
     const ig = Math.max(0, Math.min(31, Math.round(g) >> 3));
     const ib = Math.max(0, Math.min(31, Math.round(b) >> 3));
-    const idx = (ir * 1024 + ig * 32 + ib) * 3;
+    const idx = ((ir << 10) | (ig << 5) | ib) * 3;
     return [this.table[idx], this.table[idx + 1], this.table[idx + 2]];
   }
 
@@ -124,7 +150,7 @@ export class FastPaletteLUT {
     const ir = Math.max(0, Math.min(31, Math.round(r) >> 3));
     const ig = Math.max(0, Math.min(31, Math.round(g) >> 3));
     const ib = Math.max(0, Math.min(31, Math.round(b) >> 3));
-    const idx = (ir * 1024 + ig * 32 + ib) * 3;
+    const idx = ((ir << 10) | (ig << 5) | ib) * 3;
     out[offset] = this.table[idx];
     out[offset + 1] = this.table[idx + 1];
     out[offset + 2] = this.table[idx + 2];

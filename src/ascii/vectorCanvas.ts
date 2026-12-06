@@ -310,6 +310,14 @@ export function renderAsciiVectorToCanvas(
   // Restore default composition
   ctx.globalCompositeOperation = 'source-over';
 
+  // Enforce preserveAlpha so solid backgrounds & glyphs stay strictly inside opaque source pixels
+  if (settings.preserveAlpha && sourceCanvas) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.drawImage(sourceCanvas, 0, 0, w, h);
+    ctx.restore();
+  }
+
   // Apply pixel-stage ASCII effects (e.g. Glyph Glow, ASCII Scanlines, Glyph Chromatic Split)
   if (settings.asciiEffects?.some((e) => e.enabled && e.stage !== 'grid')) {
     const imgData = ctx.getImageData(0, 0, w, h);

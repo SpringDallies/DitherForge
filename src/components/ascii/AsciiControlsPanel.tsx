@@ -20,6 +20,7 @@ const FALLBACK_ASCII_ALGORITHMS: AsciiAlgorithmDescriptor[] = [
   { id: 'ascii-inverted-ramp', name: 'Inverted Ramp', category: 'ascii', family: 'tonal', description: '', complexity: 'simple', features: { supportsColorPalettes: true, supportsColorDepth: true, supportsDpiScale: true, supportsLuminanceThreshold: true, isDeterministic: true, requiresMultiPass: false }, controls: [] },
   { id: 'ascii-adaptive-density', name: 'Adaptive Density', category: 'ascii', family: 'tonal', description: '', complexity: 'moderate', features: { supportsColorPalettes: true, supportsColorDepth: true, supportsDpiScale: true, supportsLuminanceThreshold: true, isDeterministic: true, requiresMultiPass: false }, controls: [] },
   { id: 'ascii-local-contrast', name: 'Local Contrast', category: 'ascii', family: 'tonal', description: '', complexity: 'moderate', features: { supportsColorPalettes: true, supportsColorDepth: true, supportsDpiScale: true, supportsLuminanceThreshold: true, isDeterministic: true, requiresMultiPass: false }, controls: [] },
+  { id: 'ascii-brightness-matched', name: 'Brightness Matched', category: 'ascii', family: 'tonal', description: '', complexity: 'moderate', features: { supportsColorPalettes: true, supportsColorDepth: true, supportsDpiScale: true, supportsLuminanceThreshold: true, isDeterministic: true, requiresMultiPass: false }, controls: [] },
   { id: 'ascii-threshold', name: 'Threshold', category: 'ascii', family: 'tonal', description: '', complexity: 'simple', features: { supportsColorPalettes: true, supportsColorDepth: true, supportsDpiScale: true, supportsLuminanceThreshold: true, isDeterministic: true, requiresMultiPass: false }, controls: [] },
   { id: 'ascii-posterized', name: 'Posterized', category: 'ascii', family: 'tonal', description: '', complexity: 'simple', features: { supportsColorPalettes: true, supportsColorDepth: true, supportsDpiScale: true, supportsLuminanceThreshold: true, isDeterministic: true, requiresMultiPass: false }, controls: [] },
   { id: 'ascii-gamma-weighted', name: 'Gamma Weighted', category: 'ascii', family: 'tonal', description: '', complexity: 'simple', features: { supportsColorPalettes: true, supportsColorDepth: true, supportsDpiScale: true, supportsLuminanceThreshold: true, isDeterministic: true, requiresMultiPass: false }, controls: [] },
@@ -178,6 +179,7 @@ export interface AsciiBaseControlsProps {
 }
 
 export const AsciiBaseControls: React.FC<AsciiBaseControlsProps> = ({ sliderPointerProps }) => {
+  const setAlgorithmId = useAppStore((state) => state.setAlgorithmId);
   const asciiSettings = useAppStore((state) => state.asciiSettings);
   const setAsciiSetting = useAppStore((state) => state.setAsciiSetting);
   const updateAsciiAlgoParam = useAppStore((state) => state.updateAsciiAlgoParam);
@@ -385,6 +387,24 @@ export const AsciiBaseControls: React.FC<AsciiBaseControlsProps> = ({ sliderPoin
 
   return (
     <div className="ascii-controls-container" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      {/* Quick Distribution Mode Selector (Standard vs v6.7 Brightness Matched) */}
+      <div className="picker-row" style={{ marginBottom: '2px' }}>
+        <span className="picker-label">Distribution</span>
+        <Dropdown
+          id="ascii-distribution-mode"
+          value={asciiSettings.algorithmId === 'ascii-brightness-matched' ? 'ascii-brightness-matched' : 'ascii-classic-ramp'}
+          onChange={(val) => {
+            setAsciiSetting('algorithmId', val as AsciiEngine.AsciiAlgorithmId);
+            setAlgorithmId(val);
+          }}
+          width="100%"
+          items={[
+            { id: 'ascii-classic-ramp', label: 'Standard Density Ramp' },
+            { id: 'ascii-brightness-matched', label: 'Brightness Matched (FG+BG)' }
+          ]}
+        />
+      </div>
+
       {/* Algorithm-specific dynamic controls */}
       {selectedAlgo?.controls && selectedAlgo.controls.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -418,6 +438,26 @@ export const AsciiBaseControls: React.FC<AsciiBaseControlsProps> = ({ sliderPoin
                   checked={Boolean(curVal)}
                   onChange={(v) => updateAsciiAlgoParam(ctrl.id, v)}
                 />
+              );
+            }
+            if (ctrl.type === 'color') {
+              return (
+                <div key={ctrl.id} className="color-control-block">
+                  <div className="slider-label-above">
+                    <span
+                      onDoubleClick={() => updateAsciiAlgoParam(ctrl.id, ctrl.defaultValue)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      {ctrl.label}
+                    </span>
+                  </div>
+                  <ColorPicker
+                    id={`ascii-algo-color-${ctrl.id}`}
+                    value={typeof curVal === 'string' && curVal.startsWith('#') ? curVal : String(ctrl.defaultValue || '#ffffff')}
+                    defaultValue={String(ctrl.defaultValue || '#ffffff')}
+                    onChange={(newHex) => updateAsciiAlgoParam(ctrl.id, newHex)}
+                  />
+                </div>
               );
             }
             if (ctrl.type === 'dropdown' && ctrl.options) {
@@ -1277,7 +1317,7 @@ export const AsciiColorBackgroundControls: React.FC<AsciiColorBackgroundControls
       </div>
 
       {(asciiSettings.colorMode === 'custom' || (asciiSettings.colorMode as string) === 'single') && (
-        <div className="slider-control-block">
+        <div className="color-control-block">
           <div className="slider-label-above">
             <Tooltip text="ASCII Character Foreground Color. Double-click to reset.">
               <span
@@ -1362,7 +1402,7 @@ export const AsciiColorBackgroundControls: React.FC<AsciiColorBackgroundControls
       )}
 
       {(asciiSettings.backgroundMode === 'solid' || asciiSettings.backgroundMode === 'custom') && (
-        <div className="slider-control-block">
+        <div className="color-control-block">
           <div className="slider-label-above">
             <Tooltip text="ASCII Background Color. Double-click to reset.">
               <span
@@ -1497,7 +1537,27 @@ export const AsciiEffectsControls: React.FC<AsciiEffectsControlsProps> = ({ slid
                       />
                     );
                   }
-                  if (ctrl.type === 'select' && ctrl.options) {
+                  if (ctrl.type === 'color') {
+                    return (
+                      <div key={ctrl.id} className="color-control-block">
+                        <div className="slider-label-above">
+                          <span
+                            onDoubleClick={() => updateAsciiEffectParam(desc.id, ctrl.id, ctrl.defaultValue)}
+                            style={{ cursor: 'pointer' }}
+                          >
+                            {ctrl.label}
+                          </span>
+                        </div>
+                        <ColorPicker
+                          id={`ascii-eff-color-${desc.id}-${ctrl.id}`}
+                          value={typeof val === 'string' && val.startsWith('#') ? val : String(ctrl.defaultValue || '#00f0ff')}
+                          defaultValue={String(ctrl.defaultValue || '#00f0ff')}
+                          onChange={(newHex) => updateAsciiEffectParam(desc.id, ctrl.id, newHex)}
+                        />
+                      </div>
+                    );
+                  }
+                  if ((ctrl.type === 'select' || ctrl.type === ('dropdown' as any)) && ctrl.options) {
                     return (
                       <div key={ctrl.id} className="picker-row">
                         <span className="picker-label">{ctrl.label}</span>

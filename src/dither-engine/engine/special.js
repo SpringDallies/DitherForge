@@ -1,6 +1,16 @@
 // Category: Special Effects (17 Algorithms)
 import { FastPaletteLUT, getLuminance } from './palette.js';
 
+let _specialErrScratch = new Float32Array(0);
+function acquireSpecialScratch(len) {
+  if (_specialErrScratch.length < len) {
+    _specialErrScratch = new Float32Array(len);
+  }
+  const view = _specialErrScratch.subarray(0, len);
+  view.fill(0);
+  return view;
+}
+
 // Precomputed normalized Bayer matrices centered symmetrically with + 0.5
 function generateRawBayer(n) {
   if (n === 2) return [0, 2, 3, 1];
@@ -333,7 +343,7 @@ export function ditherOrbDiffuse(w, h, data, palette, controls = {}) {
   const strength = controls.diffusionStrength !== undefined ? Number(controls.diffusionStrength) : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
 
   if (lut.isTonalRamp) {
-    const errRing = new Float32Array(2 * w);
+    const errRing = acquireSpecialScratch(2 * w);
     for (let y = 0; y < h; y++) {
       const isReverse = serpentine && (y & 1) === 1;
       const curRow = (y & 1) * w, nextRow = ((y + 1) & 1) * w;
@@ -382,7 +392,7 @@ export function ditherOrbDiffuse(w, h, data, palette, controls = {}) {
       for (let i = 0; i < w; i++) errRing[curRow + i] = 0;
     }
   } else {
-    const errRing = new Float32Array(2 * w * 3);
+    const errRing = acquireSpecialScratch(2 * w * 3);
     const maxErr = 128;
     for (let y = 0; y < h; y++) {
       const isReverse = serpentine && (y & 1) === 1;
@@ -478,7 +488,7 @@ export function ditherOrbDiffuseX(w, h, data, palette, controls = {}) {
   const effStrength = strength * (1.0 + (lineScale - 1) * 0.1);
 
   if (lut.isTonalRamp) {
-    const errBuf = new Float32Array(w);
+    const errBuf = acquireSpecialScratch(w);
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const idx = (y * w + x) * 4;
@@ -505,7 +515,7 @@ export function ditherOrbDiffuseX(w, h, data, palette, controls = {}) {
       }
     }
   } else {
-    const errBuf = new Float32Array(w * 3);
+    const errBuf = acquireSpecialScratch(w * 3);
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const idx = (y * w + x) * 4;

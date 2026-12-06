@@ -8,6 +8,27 @@ import {
   numParam,
   queryIntegralMeanStd
 } from './shared';
+import { FastPaletteLUT } from '../../dither-engine/engine/palette.js';
+
+function hexToLuma01(hex: string, fallback: number): number {
+  const clean = (hex || '').replace('#', '').trim();
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    }
+  } else if (clean.length >= 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    }
+  }
+  return fallback;
+}
 
 /** 1. Classic Density Ramp */
 export const asciiClassicRamp: AsciiAlgorithmFn = (samples, grid, atlas, settings) => {
@@ -230,5 +251,90 @@ export const asciiEdgeEnhanced: AsciiAlgorithmFn = (samples, grid, atlas, settin
 
   if (direct) {
     grid.directChars = direct;
+  }
+};
+
+/** 9. Brightness Matched ASCII: Matches rendered cell luminance factoring fg/bg colors */
+export const asciiBrightnessMatched: AsciiAlgorithmFn = (samples, grid, atlas, settings, ctx) => {
+  const { cols, rows, luma, rgba } = samples;
+  const n = cols * rows;
+  const coverages = atlas.coverages;
+  const kCount = Math.max(1, coverages.length);
+  const maxIdx = kCount - 1;
+
+  const errorDiff = clamp01(numParam(settings.algoParams, 'errorDiffusion', 0.35));
+  const matchWeight = clamp01(numParam(settings.algoParams, 'brightnessWeight', 1.0));
+  const fgAlpha = clamp01(settings.foregroundOpacity ?? 1.0);
+  const bgAlpha = settings.backgroundMode === 'transparent' ? 0 : clamp01(settings.backgroundOpacity ?? 1.0);
+  const fgFixedL = hexToLuma01(settings.foregroundColor, 0.9);
+  const bgFixedL = hexToLuma01(settings.backgroundColor, 0.05);
+
+  const palLut =
+    settings.colorMode === 'palette' && ctx.palette && ctx.palette.length > 0
+      ? new FastPaletteLUT(ctx.palette, 0.5)
+      : null;
+
+  const errBuf = new Float32Array(n);
+  const out = grid.charIndices;
+
+  for (let r = 0; r < rows; r++) {
+    const rowOff = r * cols;
+    for (let c = 0; c < cols; c++) {
+      const idx = rowOff + c;
+      const idx4 = idx * 4;
+      const target = clamp01(luma[idx] + errBuf[idx]);
+      const cellLuma = (0.2126 * rgba[idx4] + 0.7152 * rgba[idx4 + 1] + 0.0722 * rgba[idx4 + 2]) / 255;
+
+      let fgL = cellLuma;
+      if (settings.colorMode === 'monochrome') {
+        fgL = luma[idx];
+      } else if (settings.colorMode === 'custom' || (settings.colorMode as string) === 'single') {
+        fgL = fgFixedL;
+      } else if (settings.colorMode === 'palette' && palLut) {
+        const m = palLut.findNearest(rgba[idx4], rgba[idx4 + 1], rgba[idx4 + 2]);
+        fgL = (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) / 255;
+      }
+
+      const bgL =
+        settings.backgroundMode === 'transparent'
+          ? 0
+          : settings.backgroundMode === 'original'
+            ? cellLuma * bgAlpha
+            : bgFixedL * bgAlpha;
+
+      // Normalize coverage across min..max range so sparse ramps stay responsive
+      const minCov = coverages[0] ?? 0;
+      const maxCov = coverages[maxIdx] ?? 1;
+      const covSpan = Math.max(1e-4, maxCov - minCov);
+
+      let bestK = 0;
+      let bestErr = 1e9;
+      let bestRendered = target;
+
+      for (let k = 0; k < kCount; k++) {
+        const cov = clamp01((coverages[k] - minCov) / covSpan) * fgAlpha;
+        const renderedL = bgL * (1 - cov) + fgL * cov;
+        const blendedL = renderedL * matchWeight + (k / Math.max(1, maxIdx)) * (1 - matchWeight);
+        const err = Math.abs(blendedL - target);
+        if (err < bestErr) {
+          bestErr = err;
+          bestK = k;
+          bestRendered = blendedL;
+        }
+      }
+
+      out[idx] = bestK;
+
+      if (errorDiff > 0.001) {
+        const quantErr = (target - bestRendered) * errorDiff;
+        if (c + 1 < cols) errBuf[idx + 1] += quantErr * (7 / 16);
+        if (r + 1 < rows) {
+          const nextRow = (r + 1) * cols;
+          if (c > 0) errBuf[nextRow + c - 1] += quantErr * (3 / 16);
+          errBuf[nextRow + c] += quantErr * (5 / 16);
+          if (c + 1 < cols) errBuf[nextRow + c + 1] += quantErr * (1 / 16);
+        }
+      }
+    }
   }
 };

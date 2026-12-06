@@ -1997,6 +1997,515 @@ button .btn-icon:hover,
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* ═══════════════════════════════════════════════════════════════
+   COLOURFORGE — palette studio modal (default skin)
+   Token-driven only; terminal skin overrides live in
+   src/styles/skins/terminal.css (flattened hard-edged boxes).
+   ═══════════════════════════════════════════════════════════════ */
+
+/* Dialog frame — matches batch-dialog / export-dialog default theme */
+.cf-dialog {
+  max-width: 560px;
+  width: 100%;
+  background: var(--bg-secondary);
+}
+.cf-modal-body {
+  padding: 18px 20px;
+  overflow-x: hidden;
+}
+.cf-compact-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* ── Source tabs: segmented control (beats .export-tabs base) ── */
+.cf-compact-body .cf-source-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+}
+.cf-compact-body .cf-source-tabs .export-tab-btn {
+  flex: 1;
+  height: 28px;
+  padding: 0 12px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cf-compact-body .cf-source-tabs .export-tab-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+.cf-compact-body .cf-source-tabs .export-tab-btn.active {
+  background: var(--accent-primary);
+  border: none;
+  color: var(--text-on-accent);
+  box-shadow: none;
+  font-weight: 600;
+}
+
+/* ── Flat borderless sections (no nested double borders) ── */
+.cf-source-panel,
+.cf-selected-editor,
+.cf-tune-section,
+.cf-advanced-panel {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-sizing: border-box;
+  min-width: 0;
+}
+.cf-source-panel {
+  padding: 2px 0 0;
+}
+.cf-swatches-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+}
+.cf-tune-section {
+  padding: 12px 0 0;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.cf-tab-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cf-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+.cf-inline-row .custom-dropdown-container {
+  flex: 1;
+  min-width: 0;
+}
+.cf-inline-row .cf-chip-row {
+  flex: 1;
+  min-width: 0;
+}
+.cf-inline-row .cf-field-label {
+  min-width: 68px;
+}
+.cf-field-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.cf-muted-note {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+/* Auto-Build preset chips */
+.cf-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cf-chip-btn {
+  height: 26px;
+  padding: 0 10px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  color: var(--text-dim);
+  font-size: 0.74rem;
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.cf-chip-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-hover);
+  color: var(--text-main);
+}
+.cf-chip-btn.active {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--text-on-accent);
+}
+
+/* Extract-from-image button + tool buttons (uniform 30px height, no janky transitions) */
+.cf-action-pill {
+  height: 30px;
+  padding: 0 12px;
+  gap: 6px;
+  border-radius: var(--radius-sm);
+  font-size: 0.76rem;
+  font-weight: 600;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  color: var(--text-main);
+  white-space: nowrap;
+}
+.cf-action-pill:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-hover);
+}
+.cf-action-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Tool buttons (Custom tab + Advanced grid) */
+.cf-tool-btn {
+  height: 30px;
+  padding: 0 10px;
+  gap: 6px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cf-tool-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-hover);
+  color: var(--text-main);
+}
+.cf-toolbar-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+/* ColourForge: icon + text button (no overlap) */
+.cf-icon-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  color: var(--text-dim);
+  font-size: 0.74rem;
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.cf-icon-text-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-hover);
+}
+
+/* ColourForge: swatch tile with overlay mini buttons (no hover animation) */
+.cf-swatch-tile {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  height: auto;
+  border-radius: var(--radius-md);
+  border: 2px solid transparent;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.7rem;
+  font-weight: 600;
+  box-sizing: border-box;
+}
+.cf-swatch-tile.dragging-source {
+  opacity: 0.22;
+}
+.cf-swatch-drag-ghost {
+  position: fixed;
+  z-index: 999999;
+  pointer-events: none;
+  opacity: 0.94;
+  border-radius: var(--radius-md);
+  border: 2px solid var(--accent-primary);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.38), 0 3px 8px rgba(0, 0, 0, 0.2);
+  box-sizing: border-box;
+  transform-origin: center center;
+  will-change: transform;
+}
+.cf-swatch-drag-ghost.terminal {
+  border-radius: 3px;
+  border: 1px solid var(--tm-accent, var(--accent-primary));
+}
+.cf-swatch-tile.selected {
+  border-color: var(--accent-primary);
+  box-shadow: none;
+}
+.cf-swatch-tile.drag-over {
+  border-color: var(--accent-primary);
+}
+.cf-tile-mini-btn {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  opacity: 0;
+}
+.cf-swatch-tile:hover .cf-tile-mini-btn {
+  opacity: 0.92;
+}
+.cf-tile-mini-btn:hover {
+  background: transparent;
+  opacity: 1;
+}
+.cf-tile-lock {
+  top: 3px;
+  left: 3px;
+}
+.cf-tile-lock.locked {
+  opacity: 0.95; /* locked swatches keep the lock visible without hover */
+}
+.cf-tile-remove {
+  top: 3px;
+  right: 3px;
+}
+
+/* ColourForge: add swatch tile */
+.cf-swatch-add-tile {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  height: auto;
+  border-radius: var(--radius-md);
+  border: 1.5px dashed var(--border-secondary);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 16px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.cf-swatch-add-tile:hover {
+  border-color: var(--border-secondary);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+}
+
+/* ColourForge: swatches grid - proper multi-column layout */
+.cf-swatches-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cf-swatches-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 0;
+}
+.cf-swatches-header .cf-icon-text-btn {
+  margin-left: auto;
+}
+.cf-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(46px, 1fr));
+  gap: 8px;
+  align-items: start;
+}
+
+/* ColourForge: selected color editor row */
+.cf-selected-editor {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+  padding: 0;
+}
+.cf-selected-editor .cf-inline-row .cf-field-label {
+  min-width: 68px;
+}
+.cf-field-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.cf-selected-editor .effect-color-input-row {
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+}
+.cf-selected-editor .effect-swatch-btn,
+.cf-selected-editor .effect-swatch-btn:hover,
+.cf-selected-editor .effect-swatch-btn:active {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color) !important;
+  box-shadow: none !important;
+  flex-shrink: 0;
+}
+.cf-selected-editor .effect-hex-input-wrap {
+  height: 30px;
+  display: flex;
+  align-items: center;
+}
+.cf-selected-editor .effect-hex-input {
+  height: 30px;
+  min-height: 30px;
+  box-sizing: border-box;
+  border-radius: var(--radius-sm);
+}
+.cf-selected-editor .action-btn.cf-mini-action {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  color: var(--text-dim);
+}
+.cf-selected-editor .action-btn.cf-mini-action:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-hover);
+  color: var(--text-main);
+}
+
+/* ── Quick tune: sliders + color matching ── */
+.cf-slider-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 36px;
+  align-items: center;
+  gap: 10px;
+}
+.cf-slider-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.cf-slider-val {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.cf-slider-row .control-slider {
+  height: 8px;
+}
+.cf-match-switch {
+  flex-shrink: 0;
+  height: 28px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+}
+.cf-match-switch .switch-btn {
+  padding: 0 12px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  transition: none;
+}
+.cf-match-switch .switch-btn:hover:not(:disabled) {
+  background: transparent;
+  color: var(--text-muted);
+}
+.cf-match-switch .switch-btn.active,
+.cf-match-switch .switch-btn.active:hover:not(:disabled) {
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  box-shadow: none;
+}
+
+/* ── Collapsible advanced ── */
+.cf-advanced-wrap {
+  display: flex;
+  flex-direction: column;
+}
+.cf-advanced-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  height: 28px;
+  padding: 0 10px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cf-advanced-toggle:hover {
+  color: var(--text-main);
+  border-color: var(--border-hover);
+  background: var(--bg-hover);
+}
+.cf-advanced-panel {
+  margin-top: 10px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ── Footer: consistent 32px height, Apply is the primary CTA ── */
+.cf-cancel-btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+}
+.cf-apply-btn {
+  height: 32px;
+  padding: 0 16px;
+  background: var(--accent-primary);
+  border: 1px solid var(--accent-primary);
+  color: var(--text-on-accent);
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+}
+.cf-apply-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
 /* Lock & Favorite Buttons */
 .lock-button {
   width: 22px;
@@ -4797,10 +5306,15 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 44px;
-  padding: 2px 2px;
+  min-height: 42px;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   user-select: none;
+  transition: background-color 120ms ease;
+}
+.replica-effect-header-row:hover {
+  background-color: color-mix(in srgb, var(--bg-hover) 55%, transparent);
 }
 .replica-effect-title {
   font-family: var(--font-sans);
@@ -4810,7 +5324,8 @@ body {
   letter-spacing: -0.01em;
   transition: color 0.15s ease;
 }
-.replica-effect-header-row:hover .replica-effect-title {
+.replica-effect-header-row:hover .replica-effect-title,
+.replica-effect-header-row:has(.toggle-square.enabled) .replica-effect-title {
   color: var(--text-main);
 }
 .replica-effect-checkbox {
@@ -4894,13 +5409,112 @@ body {
   color: var(--text-main);
 }
 
-/* Collapsible Effects Category UI */
+/* ═══════════════════════════════════════════════════════════════
+   EFFECTS STACK — search, category accordions, effect rows
+   Token-driven only (no hardcoded colors) so both light and dark
+   themes repaint cleanly. Matches .algo-search-input language.
+   ═══════════════════════════════════════════════════════════════ */
 .effects-categories-container {
   display: flex;
   flex-direction: column;
   gap: 8px;
   width: 100%;
 }
+
+/* ── Effects search ── */
+.effects-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.effects-search-icon {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 13px;
+  height: 13px;
+  color: var(--text-muted);
+  pointer-events: none;
+  flex-shrink: 0;
+}
+.effects-search-input {
+  width: 100%;
+  height: 34px;
+  background-color: var(--bg-secondary);
+  border: 1.5px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 0 32px 0 32px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  font-family: var(--font-sans);
+  color: var(--text-main);
+  outline: none;
+  box-shadow: none;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+.effects-search-input::placeholder {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+.effects-search-input:hover {
+  border-color: var(--border-secondary);
+}
+.effects-search-input:focus {
+  border-color: var(--border-hover);
+  background-color: var(--bg-control);
+}
+.effects-search-input::-webkit-search-cancel-button,
+.effects-search-input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+.effects-search-clear {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.effects-search-clear:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-main);
+}
+.effects-search-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 18px 12px;
+  border: 1.5px dashed var(--border-secondary);
+  border-radius: var(--radius-md);
+  text-align: center;
+}
+.effects-search-empty-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.effects-search-empty-query {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+/* ── Category accordion ── */
 .effects-category-accordion {
   background-color: var(--bg-panel);
   border: 1px solid var(--border-color);
@@ -4934,10 +5548,10 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 38px;
-  min-height: 38px;
-  max-height: 38px;
-  padding: 0 14px;
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
+  padding: 0 14px 0 10px;
   box-sizing: border-box;
   cursor: pointer;
   user-select: none;
@@ -4956,15 +5570,31 @@ body {
 .effects-category-title-group {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   height: 100%;
+}
+.effects-category-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 150ms ease, color 0.15s ease;
+}
+.effects-category-header.is-collapsed .effects-category-chevron {
+  transform: rotate(-90deg);
+}
+.effects-category-header:hover .effects-category-chevron {
+  color: var(--text-main);
 }
 .effects-category-title {
   font-family: var(--font-sans);
-  font-size: 0.82rem;
+  font-size: 0.7rem;
   font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text-secondary);
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
   text-transform: uppercase;
   line-height: 1.2;
   transition: color 0.15s ease;
@@ -4995,7 +5625,7 @@ body {
   flex-shrink: 0;
 }
 .effects-category-body {
-  padding: 4px 12px 10px 12px;
+  padding: 4px 8px 8px;
   display: flex;
   flex-direction: column;
 }

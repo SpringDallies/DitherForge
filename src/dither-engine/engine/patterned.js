@@ -1,7 +1,20 @@
 // Category: Patterned (13 Algorithms)
 import { FastPaletteLUT, getLuminance } from './palette.js';
 
+function posMod(n, m) {
+  return ((n % m) + m) % m;
+}
+
+export function clampTileBounds(startX, startY, cellW, cellH, width, height) {
+  const minPx = Math.max(0, -startX);
+  const minPy = Math.max(0, -startY);
+  const maxPx = Math.min(cellW, width - startX);
+  const maxPy = Math.min(cellH, height - startY);
+  return { minPx, minPy, maxPx, maxPy };
+}
+
 export function ditherBlockTone(w, h, data, palette, controls = {}) {
+  if (w <= 0 || h <= 0) return new Uint8ClampedArray(0);
   const lut = new FastPaletteLUT(palette, controls);
   const out = new Uint8ClampedArray(data.length);
   const scale = Math.max(0.05, Number(controls.scale || 1.0));
@@ -10,18 +23,21 @@ export function ditherBlockTone(w, h, data, palette, controls = {}) {
   const halfS = S / 2;
 
   for (let by = 0; by < h; by += S) {
-    const maxBy = Math.min(h, by + S);
+    const maxPy = Math.min(S, h - by);
     for (let bx = 0; bx < w; bx += S) {
-      const maxBx = Math.min(w, bx + S);
+      const maxPx = Math.min(S, w - bx);
       const cx = bx + halfS, cy = by + halfS;
-      const cIdx = (Math.min(h - 1, Math.floor(cy)) * w + Math.min(w - 1, Math.floor(cx))) * 4;
+      const cIdx = (Math.min(h - 1, Math.max(0, Math.floor(cy))) * w + Math.min(w - 1, Math.max(0, Math.floor(cx)))) * 4;
       const lum = getLuminance(data[cIdx], data[cIdx + 1], data[cIdx + 2]);
       const maxR = halfS * 0.95;
       const radius = maxR * Math.sqrt(Math.max(0, 1 - lum / 255));
 
-      for (let y = by; y < maxBy; y++) {
-        for (let x = bx; x < maxBx; x++) {
-          const idx = (y * w + x) * 4;
+      for (let py = 0; py < maxPy; py++) {
+        const y = by + py;
+        const rowOffset = y * w;
+        for (let px = 0; px < maxPx; px++) {
+          const x = bx + px;
+          const idx = (rowOffset + x) << 2;
           const dist = Math.hypot(x - cx, y - cy);
           const threshold = dist <= radius ? 0.75 : 0.25;
 
@@ -179,6 +195,7 @@ export function ditherCircleGrid(w, h, data, palette, controls = {}) {
 }
 
 export function ditherCrosshatch(w, h, data, palette, controls = {}) {
+  if (w <= 0 || h <= 0) return new Uint8ClampedArray(0);
   const lut = new FastPaletteLUT(palette, controls);
   const out = new Uint8ClampedArray(data.length);
   const scale = Math.max(0.05, Number(controls.scale || 1.0));
@@ -186,15 +203,16 @@ export function ditherCrosshatch(w, h, data, palette, controls = {}) {
   const spacing = Math.max(1, Math.round(baseSpacing * scale * 3));
 
   for (let y = 0; y < h; y++) {
+    const rowOffset = y * w;
     for (let x = 0; x < w; x++) {
-      const idx = (y * w + x) * 4;
+      const idx = (rowOffset + x) << 2;
       const lum = getLuminance(data[idx], data[idx + 1], data[idx + 2]);
       let isLine = false;
 
       if (lum < 192 && y % spacing === 0) isLine = true;
       if (lum < 128 && x % spacing === 0) isLine = true;
       if (lum < 64 && (x + y) % spacing === 0) isLine = true;
-      if (lum < 32 && (x - y) % spacing === 0) isLine = true;
+      if (lum < 32 && posMod(x - y, spacing) === 0) isLine = true;
 
       const threshold = isLine ? 0.75 : 0.25;
       lut.inlinePairMatch(
@@ -212,18 +230,20 @@ export function ditherCrosshatch(w, h, data, palette, controls = {}) {
 }
 
 export function ditherDiamondGrid(w, h, data, palette, controls = {}) {
+  if (w <= 0 || h <= 0) return new Uint8ClampedArray(0);
   const lut = new FastPaletteLUT(palette, controls);
   const out = new Uint8ClampedArray(data.length);
   const scale = Math.max(0.05, Number(controls.scale || 1.0));
   const S = Math.max(0.6, 12 * scale);
 
   for (let y = 0; y < h; y++) {
+    const my = Math.abs(posMod(y, S) - S / 2);
+    const rowOffset = y * w;
     for (let x = 0; x < w; x++) {
-      const mx = Math.abs((x % S) - S / 2);
-      const my = Math.abs((y % S) - S / 2);
+      const mx = Math.abs(posMod(x, S) - S / 2);
       const isDiamond = (mx + my) <= S / 2.5;
       const threshold = isDiamond ? 0.35 : 0.65;
-      const idx = (y * w + x) * 4;
+      const idx = (rowOffset + x) << 2;
 
       lut.inlinePairMatch(
         data[idx],
@@ -240,6 +260,7 @@ export function ditherDiamondGrid(w, h, data, palette, controls = {}) {
 }
 
 export function ditherDiamond(w, h, data, palette, controls = {}) {
+  if (w <= 0 || h <= 0) return new Uint8ClampedArray(0);
   const lut = new FastPaletteLUT(palette, controls);
   const out = new Uint8ClampedArray(data.length);
   const scale = Math.max(0.05, Number(controls.scale || 1.0));
@@ -247,11 +268,12 @@ export function ditherDiamond(w, h, data, palette, controls = {}) {
   const S = Math.max(0.6, basePeriod * scale);
 
   for (let y = 0; y < h; y++) {
+    const my = Math.abs(posMod(y, S) - S / 2);
+    const rowOffset = y * w;
     for (let x = 0; x < w; x++) {
-      const idx = (y * w + x) * 4;
+      const idx = (rowOffset + x) << 2;
       const lum = getLuminance(data[idx], data[idx + 1], data[idx + 2]);
-      const mx = Math.abs((x % S) - S / 2);
-      const my = Math.abs((y % S) - S / 2);
+      const mx = Math.abs(posMod(x, S) - S / 2);
       const d = (mx + my) / S;
       const target = 1.0 - lum / 255;
       const threshold = d <= target ? 0.75 : 0.25;
@@ -271,16 +293,18 @@ export function ditherDiamond(w, h, data, palette, controls = {}) {
 }
 
 export function ditherGridlockTraffic(w, h, data, palette, controls = {}) {
+  if (w <= 0 || h <= 0) return new Uint8ClampedArray(0);
   const lut = new FastPaletteLUT(palette, controls);
   const out = new Uint8ClampedArray(data.length);
   const scale = Math.max(0.05, Number(controls.scale || 1.0));
   const step = Math.max(1, Math.round(8 * scale));
 
   for (let y = 0; y < h; y++) {
+    const rowOffset = y * w;
     for (let x = 0; x < w; x++) {
-      const isLine = ((x + y) % step === 0) || ((x - y) % step === 0);
+      const isLine = ((x + y) % step === 0) || (posMod(x - y, step) === 0);
       const threshold = isLine ? 0.75 : 0.25;
-      const idx = (y * w + x) * 4;
+      const idx = (rowOffset + x) << 2;
       lut.inlinePairMatch(
         data[idx],
         data[idx + 1],

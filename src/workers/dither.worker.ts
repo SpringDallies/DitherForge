@@ -1,5 +1,7 @@
 import { applyDitherAlgorithm } from '../dither-engine/algorithms.js';
 import { isLegacyAlgorithm, applyLegacyAlgorithm } from '../algorithms/legacy';
+import { isGlyphForgeAlgorithm, applyGlyphForgeAlgorithm } from '../algorithms/glyphforge';
+import { isCustomAlgorithm, applyCustomAlgorithm } from '../algorithms/custom';
 import { applyTweaksFast } from '../utils/fastTweaks';
 import { applyEffectPipeline } from '../effects';
 import { applyTemporalNoise } from '../dither-engine/temporal.js';
@@ -258,6 +260,9 @@ self.onmessage = (e: MessageEvent<WorkerDitherRequest>) => {
           asciiOutScratch
         );
 
+        if (asciiRes.grid && 'customCellRasterizer' in asciiRes.grid) {
+          delete asciiRes.grid.customCellRasterizer;
+        }
         dedicatedGridFrame = asciiRes.grid;
         workingData.set(asciiOutScratch);
       } else {
@@ -269,12 +274,41 @@ self.onmessage = (e: MessageEvent<WorkerDitherRequest>) => {
           scale: params?.scale ?? 1.0,
           noise: effNoise,
           noiseAmount: effNoise,
-          randomVal: effNoise,
-          errorStrength: params?.errorStrength ?? params?.diffusionStrength ?? 1.0,
-          strength: params?.strength ?? params?.diffusionStrength ?? 1.0
+          randomVal: effNoise
         };
 
-        if (isLegacyAlgorithm(algorithmId)) {
+        if (isGlyphForgeAlgorithm(algorithmId)) {
+          const gfOut = applyGlyphForgeAlgorithm(
+            width,
+            height,
+            workingData,
+            palette,
+            algorithmId,
+            {
+              threshold: params?.threshold ?? 0.5,
+              scale: mappedControls.scale,
+              noiseAmount: effNoise,
+              temporalSeed: temporal?.frameIndex ?? params?.temporalSeed ?? 0,
+              ...mappedControls
+            }
+          );
+          workingData.set(gfOut);
+        } else if (isCustomAlgorithm(algorithmId)) {
+          const saOut = applyCustomAlgorithm(
+            width,
+            height,
+            workingData,
+            palette,
+            algorithmId,
+            {
+              threshold: params?.threshold ?? 0.5,
+              scale: mappedControls.scale,
+              noiseAmount: effNoise,
+              ...mappedControls
+            }
+          );
+          workingData.set(saOut);
+        } else if (isLegacyAlgorithm(algorithmId)) {
           const legacyOut = applyLegacyAlgorithm(
             width,
             height,

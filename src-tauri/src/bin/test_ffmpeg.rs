@@ -1,10 +1,7 @@
 #![allow(dead_code, unused_variables)]
 use std::process::Command;
 
-use ditherforge::{
-    algorithms, effects, engine, ffmpeg, palette,
-    apply_raw_pre_adjustments, execute_binary_frame, validate_image_dimensions, BinaryProcessHeader,
-};
+use ditherforge::{ffmpeg, BinaryProcessHeader};
 
 fn main() {
     println!("==================================================================");

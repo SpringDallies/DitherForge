@@ -1925,9 +1925,7 @@ export const CenterViewport: React.FC = () => {
       scale: effAlgoParams.scale ?? 1.0,
       noise: effNoise,
       noiseAmount: effNoise,
-      randomVal: effNoise,
-      errorStrength: effAlgoParams.diffusionStrength ?? 1.0,
-      strength: effAlgoParams.diffusionStrength ?? 1.0
+      randomVal: effNoise
     };
 
     // Route through Web Worker (browser mode) or Rust IPC (Tauri) so heavy

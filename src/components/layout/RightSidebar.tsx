@@ -11,17 +11,28 @@ import { areAnimationsEnabled, getStoredSettings, saveStoredSettings, type Dithe
 // @ts-ignore
 import { ALGORITHM_REGISTRY } from '../../dither-engine/algorithms.js';
 import { LEGACY_ALGORITHM_REGISTRY } from '../../algorithms/legacy';
+import { GLYPHFORGE_ALGORITHM_REGISTRY } from '../../algorithms/glyphforge';
+import { CUSTOM_ALGORITHM_REGISTRY } from '../../algorithms/custom';
 import { ASCII_ALGORITHM_REGISTRY, isAsciiAlgorithmId, DEFAULT_ASCII_SETTINGS, downloadAsciiGridText, type AsciiAlgorithmId } from '../../ascii';
+import { ShapeShifterPanel } from '../algorithms/ShapeShifterPanel';
 
-const ALL_ALGORITHMS: any[] = [...ALGORITHM_REGISTRY, ...LEGACY_ALGORITHM_REGISTRY, ...ASCII_ALGORITHM_REGISTRY];
+const ALL_ALGORITHMS: any[] = [...ALGORITHM_REGISTRY, ...LEGACY_ALGORITHM_REGISTRY, ...GLYPHFORGE_ALGORITHM_REGISTRY, ...CUSTOM_ALGORITHM_REGISTRY, ...ASCII_ALGORITHM_REGISTRY];
 
 // @ts-ignore
 import { BUILTIN_PALETTES, extractPaletteMedianCut, extractPaletteKMeans, hexToRgba, rgbaToHex } from '../../dither-engine/palettes.js';
+import { ALL_APP_PALETTES, findAppPaletteById } from '../../utils/customPalettes';
+import { ColourForgeModal } from '../dialogs/ColourForgeModal';
 // @ts-ignore
 import { AVAILABLE_EFFECT_TYPES } from '../../dither-engine/effect-stack.js';
 // @ts-ignore
 import { exportRaster } from '../../dither-engine/exporters.js';
-import { downloadAnimatedGif, downloadAnimatedVideo, getExportCanvas, renderFullResolutionAsciiGrid } from '../../utils/animationExport';
+import {
+  downloadAnimatedGif,
+  downloadAnimatedVideo,
+  getExportCanvas,
+  renderFullResolutionAsciiGrid,
+  type ExportProgressPhase
+} from '../../utils/animationExport';
 import { parseColorFromClipboard } from '../../utils/colorPaste';
 import { loadUserPresets, saveUserPresets } from '../../ui/presets.js';
 import { getEffectDescriptor, getEffectParamsMeta, getAllEffects, mergePresetEffects, BlendMode, EffectCategory } from '../../effects';
@@ -42,7 +53,9 @@ import {
   Layers,
   Sun,
   Moon,
-  Plus
+  Plus,
+  Search,
+  Palette
 } from 'lucide-react';
 
 const CATEGORY_KEYS = [
@@ -51,9 +64,11 @@ const CATEGORY_KEYS = [
   'basic',
   'error_diffusion',
   'glitch_effects',
+  'medieval_woodcut',
   'ordered',
   'patterned',
   'polygon',
+  'shape_shifter',
   'special_effects'
 ];
 
@@ -487,6 +502,15 @@ const SwatchColorPickerPopover: React.FC<SwatchColorPickerPopoverProps> = ({
 };
 
 export const RightSidebar: React.FC = () => {
+  const [isColourForgeOpen, setIsColourForgeOpen] = useState<boolean>(false);
+  const paletteResetTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (paletteResetTimerRef.current !== null) {
+        window.clearTimeout(paletteResetTimerRef.current);
+      }
+    };
+  }, []);
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [collapsedSections, setCollapsedSections] = useState<{ [key: string]: boolean }>(() => {
     if (typeof window !== 'undefined') {
@@ -599,6 +623,7 @@ export const RightSidebar: React.FC = () => {
   const fitToViewport = useAppStore((state) => state.fitToViewport);
 
   const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({});
+  const [effectSearchQuery, setEffectSearchQuery] = useState<string>('');
   const toggleCategory = useCallback((catId: string) => {
     setCollapsedCategories((prev) => ({ ...prev, [catId]: !prev[catId] }));
   }, []);
@@ -698,7 +723,7 @@ export const RightSidebar: React.FC = () => {
         }
       });
     });
-    BUILTIN_PALETTES.forEach((p: any) => {
+    ALL_APP_PALETTES.forEach((p: any) => {
       list.push({ id: p.id, label: p.name, hint: `${p.colors.length} Colours` });
     });
     return list;
@@ -743,6 +768,39 @@ export const RightSidebar: React.FC = () => {
     });
     return groups;
   }, [visibleEffectsList]);
+
+  // Effects filter: matches effect names, ids, descriptions AND category labels,
+  // so "crt" surfaces the CRT & Display category even when no effect name contains "crt".
+  const effectQuery = effectSearchQuery.trim().toLowerCase();
+  const filteredEffectsByCategory = useMemo(() => {
+    const out: Record<string, typeof visibleEffectsList> = {};
+    let total = 0;
+    for (const catDef of EFFECT_CATEGORY_DEFS) {
+      const raw = categorizedEffects[catDef.id] || [];
+      if (!effectQuery) {
+        out[catDef.id] = raw;
+        total += raw.length;
+        continue;
+      }
+      const catLabelHit =
+        catDef.label.toLowerCase().includes(effectQuery) ||
+        catDef.id.toLowerCase().includes(effectQuery);
+      const matches = catLabelHit
+        ? raw
+        : raw.filter((e) => {
+            const d = getEffectDescriptor(e.type || e.id);
+            const nm = (d?.name || e.name || e.id).toLowerCase();
+            return (
+              nm.includes(effectQuery) ||
+              e.id.toLowerCase().includes(effectQuery) ||
+              (d?.description || '').toLowerCase().includes(effectQuery)
+            );
+          });
+      out[catDef.id] = matches;
+      total += matches.length;
+    }
+    return { byCategory: out, total };
+  }, [categorizedEffects, effectQuery]);
 
   const sidebarWidth = useAppStore((state) => state.sidebarWidth);
   const setSidebarWidth = useAppStore((state) => state.setSidebarWidth);
@@ -872,6 +930,9 @@ export const RightSidebar: React.FC = () => {
   const [exportFormat, setExportFormat] = useState<string>(getInitialExportFormat);
   const [videoExportFormat, setVideoExportFormat] = useState<'GIF' | 'MP4' | 'MOV' | 'WEBM'>('GIF');
   const [isExportingAnim, setIsExportingAnim] = useState<boolean>(false);
+  const [exportAnimPct, setExportAnimPct] = useState<number>(0);
+  const [exportAnimPhase, setExportAnimPhase] = useState<ExportProgressPhase>('dithering');
+  const exportAnimAbortRef = useRef<AbortController | null>(null);
   const [uiSkin, setUiSkin] = useState<string>(() => {
     try {
       return getStoredSettings().uiSkin || 'default';
@@ -937,6 +998,8 @@ export const RightSidebar: React.FC = () => {
       patterned: `Patterned (${counts['patterned'] || 0})`,
       polygon: `Polygon (${counts['polygon'] || 0})`,
       glitch_effects: `Glitch Effects (${counts['glitch_effects'] || 0})`,
+      medieval_woodcut: `Medieval Woodcut (${counts['medieval_woodcut'] || 0})`,
+      shape_shifter: `Shape Shifter (${counts['shape_shifter'] || 0})`,
       special_effects: `Special Effects (${counts['special_effects'] || 0})`,
       ascii: `ASCII (${counts['ascii'] || 0})`
     };
@@ -1126,12 +1189,12 @@ export const RightSidebar: React.FC = () => {
       }
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      closeAlgoListbox();
+      closeAlgoListbox(true);
     } else if (e.key === 'Enter') {
       if (searchFilteredAlgos.length > 0) {
         e.preventDefault();
         setAlgorithmId(searchFilteredAlgos[0].id);
-        closeAlgoListbox();
+        closeAlgoListbox(true);
       }
     }
   };
@@ -1180,7 +1243,7 @@ export const RightSidebar: React.FC = () => {
       } else {
         setRenderMode('dither');
       }
-          closeAlgoListbox();
+          closeAlgoListbox(true);
         }
       } else if (e.key === 'Enter') {
         openAlgoListbox();
@@ -1188,7 +1251,7 @@ export const RightSidebar: React.FC = () => {
     } else if (e.key === 'Escape') {
       if (isAlgoListboxOpen) {
         e.preventDefault();
-        closeAlgoListbox();
+        closeAlgoListbox(true);
       }
     }
   };
@@ -1361,7 +1424,7 @@ export const RightSidebar: React.FC = () => {
     };
   }, []);
 
-  // Click outside listener for Misc dropdown
+  // Click outside and Escape listener for Misc dropdown
   useEffect(() => {
     if (!isMiscOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
@@ -1372,8 +1435,17 @@ export const RightSidebar: React.FC = () => {
         closeMiscDropdown(Boolean(isClickingOtherDropdown));
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeMiscDropdown(true);
+      }
+    };
     window.addEventListener('mousedown', handleClickOutside);
-    return () => window.removeEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isMiscOpen, closeMiscDropdown]);
 
   useLayoutEffect(() => {
@@ -1411,7 +1483,7 @@ export const RightSidebar: React.FC = () => {
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        closeColorPicker();
+        closeColorPicker(true);
       } else if (e.key === 'ArrowLeft') {
         const target = e.target as HTMLElement | null;
         if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
@@ -1483,7 +1555,7 @@ export const RightSidebar: React.FC = () => {
   };
 
   const handleExportPalette = () => {
-    const palName = BUILTIN_PALETTES.find((p: any) => p.id === activePaletteId)?.name || 'Custom Palette';
+    const palName = findAppPaletteById(activePaletteId, savedPalettes)?.name || 'Custom Palette';
     const jsonStr = JSON.stringify({ name: palName, colors: workingPalette }, null, 2);
     const blob = new Blob([jsonStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1787,32 +1859,59 @@ export const RightSidebar: React.FC = () => {
                 }
                 if (appMode === 'animation') {
                   if (!useAppStore.getState().sourceImageData) return;
+                  if (exportAnimAbortRef.current) {
+                    exportAnimAbortRef.current.abort();
+                  }
+                  const ctrl = new AbortController();
+                  exportAnimAbortRef.current = ctrl;
                   const ext = videoExportFormat.toLowerCase();
                   setIsExportingAnim(true);
-                  if (ext === 'gif') {
-                    downloadAnimatedGif(useAppStore.getState())
-                      .then(() => addToast('Exported to Downloads folder', 'success'))
-                      .catch((err) => {
-                        console.error('GIF export failed:', err);
-                        addToast('GIF export failed', 'error');
-                      })
-                      .finally(() => {
-                        setIsExportingAnim(false);
-                      });
-                  } else {
-                    downloadAnimatedVideo(
-                      useAppStore.getState(),
-                      ext as 'mp4' | 'mov' | 'webm'
-                    )
-                      .then(() => addToast('Exported to Downloads folder', 'success'))
-                      .catch((err) => {
-                        console.error('Video export failed:', err);
-                        addToast('Video export failed', 'error');
-                      })
-                      .finally(() => {
-                        setIsExportingAnim(false);
-                      });
-                  }
+                  setExportAnimPct(0);
+                  setExportAnimPhase(ext === 'gif' ? 'dithering' : 'decoding');
+
+                  const onSidebarProgress = (
+                    p: number,
+                    _idx: number,
+                    _tot: number,
+                    phase?: ExportProgressPhase
+                  ) => {
+                    if (ctrl.signal.aborted) return;
+                    setExportAnimPct(Math.round(Math.max(0, Math.min(1, p)) * 100));
+                    if (phase) setExportAnimPhase(phase);
+                  };
+
+                  const exportPromise =
+                    ext === 'gif'
+                      ? downloadAnimatedGif(useAppStore.getState(), onSidebarProgress, ctrl.signal)
+                      : downloadAnimatedVideo(
+                          useAppStore.getState(),
+                          ext as 'mp4' | 'mov' | 'webm',
+                          onSidebarProgress,
+                          undefined,
+                          ctrl.signal
+                        );
+
+                  exportPromise
+                    .then(() => {
+                      if (!ctrl.signal.aborted) {
+                        addToast('Exported to Downloads folder', 'success');
+                      }
+                    })
+                    .catch((err) => {
+                      if (err?.name === 'AbortError' || ctrl.signal.aborted) {
+                        addToast('Export cancelled', 'info');
+                        return;
+                      }
+                      console.error('Animation export failed:', err);
+                      addToast(ext === 'gif' ? 'GIF export failed' : 'Video export failed', 'error');
+                    })
+                    .finally(() => {
+                      if (exportAnimAbortRef.current === ctrl) {
+                        exportAnimAbortRef.current = null;
+                      }
+                      setIsExportingAnim(false);
+                      setExportAnimPct(0);
+                    });
                   return;
                 }
                 const isAsciiActive = algorithmId.startsWith('ascii-') || renderMode === 'ascii';
@@ -1843,9 +1942,9 @@ export const RightSidebar: React.FC = () => {
                 addToast('Exported to Downloads folder', 'success');
               }}
             >
-              {isExportingAnim ? 'Exporting…' : (appMode === 'animation' ? 'Export Video' : 'Export Image')}
+              {isExportingAnim ? `Exporting (${exportAnimPct}%)` : (appMode === 'animation' ? 'Export Video' : 'Export Image')}
             </button>
-            {uiSkin !== 'terminal' && (
+            {uiSkin !== 'terminal' && !isExportingAnim && (
               <button
                 type="button"
                 id="export-format-toggle"
@@ -1879,6 +1978,40 @@ export const RightSidebar: React.FC = () => {
               </button>
             )}
           </div>
+          {isExportingAnim && (
+            <div className="df-sidebar-export-progress" role="status" aria-live="polite">
+              <div className="df-sidebar-export-progress-row">
+                <span className="df-sidebar-export-phase">
+                  {exportAnimPhase === 'decoding'
+                    ? 'Decoding…'
+                    : exportAnimPhase === 'dithering'
+                    ? 'Dithering…'
+                    : 'Encoding…'}{' '}
+                  {exportAnimPct}%
+                </span>
+                <button
+                  type="button"
+                  className="df-sidebar-export-cancel"
+                  onClick={() => {
+                    if (exportAnimAbortRef.current) {
+                      exportAnimAbortRef.current.abort();
+                      exportAnimAbortRef.current = null;
+                    }
+                    setIsExportingAnim(false);
+                    setExportAnimPct(0);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+              <div className="df-export-progress-track">
+                <div
+                  className="df-export-progress-fill"
+                  style={{ width: `${exportAnimPct}%` }}
+                />
+              </div>
+            </div>
+          )}
           {exportFormat === 'JPEG' && uiSkin !== 'terminal' && (
             <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '4px', textAlign: 'center' }}>
               JPG flattens transparency to black.
@@ -2166,7 +2299,18 @@ export const RightSidebar: React.FC = () => {
                           style={getSliderFill(currentParams.scale, 0.05, 8)}
                           {...sliderPointerProps}
                           onDoubleClick={() => resetAlgoParamToDefault('scale')}
-                          onChange={(e) => updateCurrentAlgoParam('scale', Number(e.target.value))}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (!isNaN(v)) {
+                              const clamped = Math.max(0.05, Math.min(8.0, v));
+                              const nearest = Math.round(clamped);
+                              const snapped =
+                                nearest >= 1 && Math.abs(clamped - nearest) < 0.15
+                                  ? nearest
+                                  : clamped;
+                              updateCurrentAlgoParam('scale', snapped);
+                            }
+                          }}
                         />
                       </Tooltip>
                       <input
@@ -2287,9 +2431,20 @@ export const RightSidebar: React.FC = () => {
                   </div>
                 )}
 
+                {/* Shape Shifter dedicated visual editor */}
+                {!isAsciiAlgorithmId(algorithmId) && algorithmId === 'shape-shifter' && (
+                  <>
+                    <div className="card-inner-divider" />
+                    <ShapeShifterPanel
+                      value={currentParams.shapeShifterConfig}
+                      onChange={(next) => updateCurrentAlgoParam('shapeShifterConfig', next)}
+                    />
+                  </>
+                )}
+
                 {/* Algorithm-Specific Custom Controls (excludes duplicates of global progressive controls and ASCII algorithms which have their own category) */}
-                {!isAsciiAlgorithmId(algorithmId) && currentAlgo.controls && Array.isArray(currentAlgo.controls) && currentAlgo.controls
-                  .filter((ctrl: any) => ![
+                {!isAsciiAlgorithmId(algorithmId) && algorithmId !== 'shape-shifter' && currentAlgo.controls && Array.isArray(currentAlgo.controls) && currentAlgo.controls
+                  .filter((ctrl: any) => ctrl.type !== 'custom' && ![
                     'threshold',
                     'scale',
                     'diffusionStrength',
@@ -2928,28 +3083,59 @@ export const RightSidebar: React.FC = () => {
           <div className="section-block" data-df-section="palette">
             <div
               className="section-header"
+              onClick={(e) => {
+                if ((e.target as HTMLElement).closest('button')) return;
+                if (e.detail >= 3) {
+                  if (paletteResetTimerRef.current !== null) {
+                    window.clearTimeout(paletteResetTimerRef.current);
+                    paletteResetTimerRef.current = null;
+                  }
+                  setIsColourForgeOpen(true);
+                }
+              }}
               onDoubleClick={(e) => {
                 if ((e.target as HTMLElement).closest('button')) return;
-                setActivePaletteId(BUILTIN_PALETTES[0]?.id || 'monochrome_1bit');
-                addToast('Colour palette reset to default', 'info');
+                if (paletteResetTimerRef.current !== null) {
+                  window.clearTimeout(paletteResetTimerRef.current);
+                }
+                paletteResetTimerRef.current = window.setTimeout(() => {
+                  paletteResetTimerRef.current = null;
+                  setActivePaletteId(BUILTIN_PALETTES[0]?.id || 'monochrome_1bit');
+                  addToast('Colour palette reset to default', 'info');
+                }, 240);
               }}
             >
               {uiSkin === 'terminal' ? (
-                <Tooltip text="Double-click or right-click to reset colour palette" side="bottom">
+                <Tooltip text="Double-click to reset palette · Triple-click to open ColourForge" side="bottom">
                   <span className="section-title-text">Colour Palette</span>
                 </Tooltip>
               ) : (
                 <span className="section-title-text">Colour Palette</span>
               )}
-              <button
-                type="button"
-                className="card-reset-icon-btn"
-                title="Reset colour palette"
-                aria-label="Reset colour palette"
-                onClick={() => setActivePaletteId(BUILTIN_PALETTES[0]?.id || 'monochrome_1bit')}
-              >
-                <RotateCcw size={17} strokeWidth={2.2} />
-              </button>
+              {uiSkin !== 'terminal' && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
+                  <Tooltip text="Open ColourForge Palette Studio (OKLCH, Harmonies & 4K Export)" side="bottom">
+                    <button
+                      type="button"
+                      className="card-reset-icon-btn"
+                      title="Open ColourForge Palette Studio"
+                      aria-label="Open ColourForge Palette Studio"
+                      onClick={() => setIsColourForgeOpen(true)}
+                    >
+                      <Palette size={15} strokeWidth={2.2} />
+                    </button>
+                  </Tooltip>
+                  <button
+                    type="button"
+                    className="card-reset-icon-btn"
+                    title="Reset colour palette"
+                    aria-label="Reset colour palette"
+                    onClick={() => setActivePaletteId(BUILTIN_PALETTES[0]?.id || 'monochrome_1bit')}
+                  >
+                    <RotateCcw size={17} strokeWidth={2.2} />
+                  </button>
+                </div>
+              )}
             </div>
 
             {!collapsedSections.palette && (
@@ -3067,7 +3253,34 @@ export const RightSidebar: React.FC = () => {
 
                 {/* 3. From Image Row */}
                 <div className="replica-subheading-block">
-                  <span className="replica-subheading-title">From Image</span>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                    <span className="replica-subheading-title">From Image</span>
+                    {uiSkin === 'terminal' && (
+                      <Tooltip text="Open ColourForge Palette Studio (or triple-click Colour Palette header)" side="left">
+                        <button
+                          type="button"
+                          onClick={() => setIsColourForgeOpen(true)}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            boxShadow: 'none',
+                            padding: 0,
+                            margin: 0,
+                            color: 'var(--text-main)',
+                            fontFamily: 'inherit',
+                            fontSize: '12px',
+                            lineHeight: 1.2,
+                            cursor: 'pointer',
+                            textDecoration: 'underline',
+                            textDecorationColor: 'var(--border-color)',
+                            textUnderlineOffset: '3px',
+                          }}
+                        >
+                          ColourForge
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
                   <div className="replica-btn-grid-2">
                     <button
                       type="button"
@@ -3106,16 +3319,7 @@ export const RightSidebar: React.FC = () => {
                           Math.min(32, workingPalette.length) <= 2
                             ? 0
                             : ((paletteDepth - 2) / (Math.min(32, workingPalette.length) - 2)) * 100
-                        }%`,
-                        background: `linear-gradient(to right, var(--accent-primary) 0%, var(--accent-primary) ${
-                          Math.min(32, workingPalette.length) <= 2
-                            ? 0
-                            : ((paletteDepth - 2) / (Math.min(32, workingPalette.length) - 2)) * 100
-                        }%, var(--accent-secondary) ${
-                          Math.min(32, workingPalette.length) <= 2
-                            ? 0
-                            : ((paletteDepth - 2) / (Math.min(32, workingPalette.length) - 2)) * 100
-                        }%, var(--accent-secondary) 100%)`
+                        }%`
                       } as React.CSSProperties}
                       {...sliderPointerProps}
                       onChange={(e) => setPaletteDepth(Number(e.target.value))}
@@ -3342,10 +3546,37 @@ export const RightSidebar: React.FC = () => {
 
             {!collapsedSections.effects && (
               <div className="effects-categories-container">
+                <div className="effects-search-wrap">
+                  <Search size={13} className="effects-search-icon" />
+                  <input
+                    type="text"
+                    className="effects-search-input"
+                    placeholder="Filter effects..."
+                    value={effectSearchQuery}
+                    onChange={(e) => setEffectSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape' && effectSearchQuery) {
+                        e.stopPropagation();
+                        setEffectSearchQuery('');
+                      }
+                    }}
+                    aria-label="Filter effects"
+                  />
+                  {effectSearchQuery && (
+                    <button
+                      type="button"
+                      className="effects-search-clear"
+                      onClick={() => setEffectSearchQuery('')}
+                      aria-label="Clear effects filter"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
                 {EFFECT_CATEGORY_DEFS.map((catDef) => {
-                  const catEffects = categorizedEffects[catDef.id] || [];
+                  const catEffects = filteredEffectsByCategory.byCategory[catDef.id] || [];
                   if (catEffects.length === 0) return null;
-                  const isCatCollapsed = Boolean(collapsedCategories[catDef.id]);
+                  const isCatCollapsed = effectQuery ? false : Boolean(collapsedCategories[catDef.id]);
                   const activeCount = catEffects.filter((e) => {
                     const inversePairId = e.id === 'glow' ? 'inverse_glow' : e.id === 'vignette' ? 'inverse_vignette' : null;
                     const inversePairEff = inversePairId ? effects.find((x) => x.id === inversePairId) : null;
@@ -3359,6 +3590,11 @@ export const RightSidebar: React.FC = () => {
                         onClick={() => toggleCategory(catDef.id)}
                       >
                         <div className="effects-category-title-group">
+                          <ChevronDown
+                            size={13}
+                            strokeWidth={2.2}
+                            className="effects-category-chevron"
+                          />
                           <span className="effects-category-title">{catDef.label}</span>
                         </div>
                         {activeCount > 0 ? (
@@ -3560,7 +3796,7 @@ export const RightSidebar: React.FC = () => {
                                         }
                                         if (p.type === 'color') {
                                           return (
-                                            <div key={p.id} className="slider-control-block">
+                                            <div key={p.id} className="color-control-block">
                                               <div className="slider-label-above">
                                                 <Tooltip text={`${p.label}. Double-click to reset.`}>
                                                   <span
@@ -3810,6 +4046,13 @@ export const RightSidebar: React.FC = () => {
                     </div>
                   );
                 })}
+
+                {effectQuery && filteredEffectsByCategory.total === 0 && (
+                  <div className="effects-search-empty" role="status">
+                    <span className="effects-search-empty-title">No effects match</span>
+                    <span className="effects-search-empty-query">"{effectSearchQuery.trim()}"</span>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -4057,6 +4300,7 @@ export const RightSidebar: React.FC = () => {
         </div>
         </div>
       </div>
+      <ColourForgeModal isOpen={isColourForgeOpen} onClose={() => setIsColourForgeOpen(false)} />
     </aside>
   );
 };

@@ -12,7 +12,24 @@ import {
   type EditorSnapshot
 } from '../state/historyManager';
 import { getInitialAlgoParams } from '../state/useAppStore';
-import { mergePresetEffectsToFullStack } from '../effects';
+import { getEffectDescriptor, mergePresetEffectsToFullStack } from '../effects';
+
+function isEffectModifiedFromDefault(eff: any): boolean {
+  if (!eff) return false;
+  const desc = getEffectDescriptor(eff.type || eff.id);
+  if (!desc) return Boolean(eff.params && Object.keys(eff.params).length > 0);
+  const defOpacity = desc.defaultOpacity !== undefined ? desc.defaultOpacity : 1.0;
+  const effOpacity = eff.opacity !== undefined ? eff.opacity : 1.0;
+  if (Math.abs(effOpacity - defOpacity) > 1e-4) return true;
+  const defBlend = desc.defaultBlendMode || 'normal';
+  if ((eff.blendMode || 'normal') !== defBlend) return true;
+  const defs = desc.defaultParams || {};
+  const cur = eff.params || {};
+  for (const key of Object.keys(cur)) {
+    if (JSON.stringify(cur[key]) !== JSON.stringify(defs[key])) return true;
+  }
+  return false;
+}
 
 export interface DitherForgeProjectFile {
   format: 'ditherforge-project';
@@ -32,7 +49,7 @@ export interface DitherForgeProjectFile {
  * Serializes the current active state and image into a compact .ditherforge JSON file and triggers browser download.
  * Returns the final project name used.
  */
-export function exportProjectFile(storeState: any, projectName?: string): string {
+export function buildProjectFileData(storeState: any, projectName?: string): DitherForgeProjectFile {
   const snapshot = captureSnapshot(storeState);
   const name = projectName?.trim() || 'project';
   const timestamp = new Date().toISOString();
@@ -49,12 +66,12 @@ export function exportProjectFile(storeState: any, projectName?: string): string
     }
   }
 
-  // 2. Optimize effects stack: retain enabled effects without redundant registry descriptors
+  // 2. Optimize effects stack: retain enabled effects AND any disabled effects with customized settings
   const prunedEffects = (snapshot.effects || [])
-    .filter((e: any) => e.enabled)
+    .filter((e: any) => e && (e.enabled || isEffectModifiedFromDefault(e)))
     .map((e: any) => ({
       id: e.type || e.id,
-      enabled: true,
+      enabled: Boolean(e.enabled),
       params: e.params,
       opacity: e.opacity !== undefined ? e.opacity : 1.0,
       blendMode: e.blendMode || 'normal'
@@ -128,7 +145,7 @@ export function exportProjectFile(storeState: any, projectName?: string): string
     }
   }
 
-  const projectData: DitherForgeProjectFile = {
+  return {
     format: 'ditherforge-project',
     version: 1,
     name,
@@ -136,6 +153,11 @@ export function exportProjectFile(storeState: any, projectName?: string): string
     sourceImage,
     snapshot: compactSnapshot
   };
+}
+
+export function exportProjectFile(storeState: any, projectName?: string): string {
+  const projectData = buildProjectFileData(storeState, projectName);
+  const name = projectData.name;
 
   // Minified JSON: drops default project file size from ~34 KB down to ~1.6 KB
   const jsonString = JSON.stringify(projectData);

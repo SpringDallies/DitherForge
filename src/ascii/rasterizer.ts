@@ -117,6 +117,25 @@ export function fastBoxBlurRgba(
   }
 }
 
+function maskTransparentPixels(
+  outRgba: Uint8ClampedArray,
+  sourceRgba: Uint8ClampedArray,
+  totalPixels: number
+): void {
+  for (let i = 0; i < totalPixels; i++) {
+    const p = i * 4;
+    const sa = sourceRgba[p + 3];
+    if (sa === 0) {
+      outRgba[p] = 0;
+      outRgba[p + 1] = 0;
+      outRgba[p + 2] = 0;
+      outRgba[p + 3] = 0;
+    } else if (outRgba[p + 3] > sa) {
+      outRgba[p + 3] = sa;
+    }
+  }
+}
+
 /**
  * Blend a single channel for ASCII characters over background
  * (d = background/destination channel, s = character/source channel)
@@ -319,6 +338,16 @@ export function rasterizeAsciiGrid(
   const blendMode: AsciiBlendMode = settings.blendMode || 'normal';
   const isNormalBlend = blendMode === 'normal';
 
+  const shouldMaskTransparent = settings.preserveAlpha && (settings.backgroundBlur ?? 0) <= 0;
+
+  if (grid.customCellRasterizer) {
+    grid.customCellRasterizer(outRgba, width, height, grid, settings, sourceRgba, atlas);
+    if (shouldMaskTransparent) {
+      maskTransparentPixels(outRgba, sourceRgba, totalPixels);
+    }
+    return;
+  }
+
   // Step 2b: Paint all glyphs with alpha blending & displacement offsets
   for (let r = 0; r < rows; r++) {
     const baseY = r * strideY;
@@ -390,11 +419,12 @@ export function rasterizeAsciiGrid(
           const cov = glyphSlice[gRow + gx];
           if (cov === 0) continue;
 
+          const pIdx = dstRow + px * 4;
+          if (shouldMaskTransparent && sourceRgba[pIdx + 3] === 0) continue;
+
           // Effective foreground alpha in [0, 255]
           const effA = fgA === 255 ? cov : (cov * fgA) >> 8;
           if (effA === 0) continue;
-
-          const pIdx = dstRow + px * 4;
           if (effA >= 254 && isNormalBlend) {
             outRgba[pIdx] = fr;
             outRgba[pIdx + 1] = fg;
@@ -432,5 +462,9 @@ export function rasterizeAsciiGrid(
         }
       }
     }
+  }
+
+  if (shouldMaskTransparent) {
+    maskTransparentPixels(outRgba, sourceRgba, totalPixels);
   }
 }

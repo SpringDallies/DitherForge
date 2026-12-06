@@ -13,6 +13,8 @@
 
 // @ts-ignore
 import { applyDitherAlgorithm } from '../dither-engine/algorithms.js';
+import { isGlyphForgeAlgorithm, applyGlyphForgeAlgorithm } from '../algorithms/glyphforge';
+import { isCustomAlgorithm, applyCustomAlgorithm } from '../algorithms/custom';
 import { invoke, isTauri as checkTauri } from '@tauri-apps/api/core';
 import { useAppStore } from '../state/useAppStore';
 
@@ -284,8 +286,53 @@ export const MIGRATED_ALGORITHMS = new Set<string>([
 
   // 8. Temporal Effects (1)
   'temporal-kinetic',
-  'temporal_kinetic'
+  'temporal_kinetic',
+
+  // 9. GlyphForge Screen Dithers (6)
+  'gf-halftone-8x8',
+  'gf_halftone_8x8',
+  'gf-radial-screen',
+  'gf_radial_screen',
+  'gf-lines-h',
+  'gf_lines_h',
+  'gf-lines-v',
+  'gf_lines_v',
+  'gf-lines-d',
+  'gf_lines_d',
+  'gf-white-noise',
+  'gf_white_noise',
+
+  // 10. Shape Shifter & Medieval Woodcut (6)
+  'shape-shifter',
+  'shape_shifter',
+  'medieval-block',
+  'medieval_block',
+  'medieval-contour',
+  'medieval_contour',
+  'medieval-crosshatch',
+  'medieval_crosshatch',
+  'medieval-outline',
+  'medieval_outline',
+  'medieval-parallel',
+  'medieval_parallel'
 ]);
+
+function buildCustomHeaderFields(userControls: Record<string, any>) {
+  return {
+    shape_shifter_config: userControls.shapeShifterConfig ?? undefined,
+    carve_depth: userControls.carveDepth !== undefined ? Number(userControls.carveDepth) : undefined,
+    wood_grain: userControls.woodGrain !== undefined ? Number(userControls.woodGrain) : undefined,
+    roughness: userControls.roughness !== undefined ? Number(userControls.roughness) : undefined,
+    contour_freq: userControls.contourFreq !== undefined ? Number(userControls.contourFreq) : undefined,
+    line_weight: userControls.lineWeight !== undefined ? Number(userControls.lineWeight) : undefined,
+    organic_drift: userControls.organicDrift !== undefined ? Number(userControls.organicDrift) : undefined,
+    hatch_density: userControls.hatchDensity !== undefined ? Number(userControls.hatchDensity) : undefined,
+    wobble: userControls.wobble !== undefined ? Number(userControls.wobble) : undefined,
+    stroke_width: userControls.strokeWidth !== undefined ? Number(userControls.strokeWidth) : undefined,
+    inner_fill: userControls.innerFill !== undefined ? Number(userControls.innerFill) : undefined,
+    engrave_contrast: userControls.engraveContrast !== undefined ? Number(userControls.engraveContrast) : undefined
+  };
+}
 
 export interface FrameFingerprint {
   width: number;
@@ -494,7 +541,14 @@ class EngineBridgeService {
       : Math.round(threshold * 100);
 
     const scale = settings.scale ?? userControls.scale ?? 1.0;
-    const diffStrength = settings.diffusionStrength ?? userControls.diffusionStrength ?? 1.0;
+    const baseDiff = settings.diffusionStrength ?? userControls.diffusionStrength ?? 1.0;
+    const diffStrength = userControls.errorStrength !== undefined
+      ? (Number(userControls.errorStrength) / 100) * baseDiff
+      : userControls.errorReduction !== undefined
+        ? Number(userControls.errorReduction) * baseDiff
+        : (rustAlgo === 'fractal_diffuse' || rustAlgo === 'fractal-diffuse') && userControls.strength !== undefined
+          ? (Number(userControls.strength) / 100) * baseDiff
+          : baseDiff;
     const serpentine = settings.serpentine ?? userControls.serpentine;
     const temporalSeed = settings.temporalSeed ?? userControls.temporalSeed ?? 0;
 
@@ -548,7 +602,7 @@ class EngineBridgeService {
       angle: userControls.angle !== undefined ? Number(userControls.angle) : undefined,
       swirl: userControls.swirl !== undefined ? Number(userControls.swirl) : undefined,
       cell_size: userControls.cellSize !== undefined ? Number(userControls.cellSize) : undefined,
-      edge_sensitivity: userControls.edgeSensitivity !== undefined ? Number(userControls.edgeSensitivity) : undefined,
+      edge_sensitivity: userControls.edgeSensitivity !== undefined ? Number(userControls.edgeSensitivity) : (userControls.edgeStrength !== undefined ? Number(userControls.edgeStrength) : undefined),
       checkers_size: userControls.checkersSize !== undefined ? Number(userControls.checkersSize) : undefined,
       period: userControls.period !== undefined ? Number(userControls.period) : undefined,
       dot_scale: userControls.dotScale !== undefined ? Number(userControls.dotScale) : undefined,
@@ -578,6 +632,9 @@ class EngineBridgeService {
       distribution_spread: userControls.distributionSpread,
       twist_strength: userControls.twistStrength,
       spiral_frequency: userControls.spiralFrequency,
+      screen_strength: userControls.screenStrength !== undefined ? Number(userControls.screenStrength) : undefined,
+      chroma_mode: userControls.chromaMode ? String(userControls.chromaMode) : undefined,
+      ...buildCustomHeaderFields(userControls),
       effect_stack: (settings.effectStack || settings.effects || [])
         .filter((e: any) => e && e.enabled !== false)
         .map((e: any) => ({
@@ -708,7 +765,29 @@ class EngineBridgeService {
           err
         );
         // Fall back to JavaScript engine
-        applyDitherAlgorithm(imageData, settings);
+        if (isGlyphForgeAlgorithm(settings.algorithmId)) {
+          const gfOut = applyGlyphForgeAlgorithm(
+            imageData.width,
+            imageData.height,
+            imageData.data,
+            settings.palette,
+            settings.algorithmId,
+            { ...(settings.controls || {}), ...settings }
+          );
+          imageData.data.set(gfOut);
+        } else if (isCustomAlgorithm(settings.algorithmId)) {
+          const saOut = applyCustomAlgorithm(
+            imageData.width,
+            imageData.height,
+            imageData.data,
+            settings.palette,
+            settings.algorithmId,
+            { ...(settings.controls || {}), ...settings }
+          );
+          imageData.data.set(saOut);
+        } else {
+          applyDitherAlgorithm(imageData, settings);
+        }
         this.lastBackend = 'js-fallback';
         addDevLog('warn', 'dither', `JS fallback ${totalMs.toFixed(1)}ms algo=${settings.algorithmId}`, totalMs);
         return {
@@ -719,7 +798,29 @@ class EngineBridgeService {
     }
 
     // Default JavaScript execution
-    applyDitherAlgorithm(imageData, settings);
+    if (isGlyphForgeAlgorithm(settings.algorithmId)) {
+      const gfOut = applyGlyphForgeAlgorithm(
+        imageData.width,
+        imageData.height,
+        imageData.data,
+        settings.palette,
+        settings.algorithmId,
+        { ...(settings.controls || {}), ...settings }
+      );
+      imageData.data.set(gfOut);
+    } else if (isCustomAlgorithm(settings.algorithmId)) {
+      const saOut = applyCustomAlgorithm(
+        imageData.width,
+        imageData.height,
+        imageData.data,
+        settings.palette,
+        settings.algorithmId,
+        { ...(settings.controls || {}), ...settings }
+      );
+      imageData.data.set(saOut);
+    } else {
+      applyDitherAlgorithm(imageData, settings);
+    }
     const totalMs = performance.now() - t0;
     this.lastBackend = 'js';
     this.lastError = null;
@@ -736,7 +837,29 @@ class EngineBridgeService {
    */
   public ditherSync(imageData: ImageData, settings: DitherSettings): EngineBridgeResult {
     const t0 = performance.now();
-    applyDitherAlgorithm(imageData, settings);
+    if (isGlyphForgeAlgorithm(settings.algorithmId)) {
+      const gfOut = applyGlyphForgeAlgorithm(
+        imageData.width,
+        imageData.height,
+        imageData.data,
+        settings.palette,
+        settings.algorithmId,
+        { ...(settings.controls || {}), ...settings }
+      );
+      imageData.data.set(gfOut);
+    } else if (isCustomAlgorithm(settings.algorithmId)) {
+      const saOut = applyCustomAlgorithm(
+        imageData.width,
+        imageData.height,
+        imageData.data,
+        settings.palette,
+        settings.algorithmId,
+        { ...(settings.controls || {}), ...settings }
+      );
+      imageData.data.set(saOut);
+    } else {
+      applyDitherAlgorithm(imageData, settings);
+    }
     this.lastBackend = 'js';
     return {
       backend: 'js',
@@ -817,7 +940,7 @@ class EngineBridgeService {
       angle: userControls.angle !== undefined ? Number(userControls.angle) : undefined,
       swirl: userControls.swirl !== undefined ? Number(userControls.swirl) : undefined,
       cell_size: userControls.cellSize !== undefined ? Number(userControls.cellSize) : undefined,
-      edge_sensitivity: userControls.edgeSensitivity !== undefined ? Number(userControls.edgeSensitivity) : undefined,
+      edge_sensitivity: userControls.edgeSensitivity !== undefined ? Number(userControls.edgeSensitivity) : (userControls.edgeStrength !== undefined ? Number(userControls.edgeStrength) : undefined),
       checkers_size: userControls.checkersSize !== undefined ? Number(userControls.checkersSize) : undefined,
       period: userControls.period !== undefined ? Number(userControls.period) : undefined,
       dot_scale: userControls.dotScale !== undefined ? Number(userControls.dotScale) : undefined,
@@ -847,6 +970,7 @@ class EngineBridgeService {
       distribution_spread: userControls.distributionSpread,
       twist_strength: userControls.twistStrength,
       spiral_frequency: userControls.spiralFrequency,
+      ...buildCustomHeaderFields(userControls),
       effect_stack: (baseSettings.effectStack || baseSettings.effects || [])
         .filter((e: any) => e && e.enabled !== false)
         .map((e: any) => ({

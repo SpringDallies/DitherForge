@@ -176,10 +176,17 @@ impl Default for PostEffect {
 }
 
 impl PostEffect {
-    fn f32_param(&self, key: &str, default: f32) -> f32 {
+    pub(crate) fn f32_param(&self, key: &str, default: f32) -> f32 {
         self.params
             .get(key)
             .and_then(|v| v.as_f64().map(|n| n as f32))
+            .unwrap_or(default)
+    }
+
+    pub(crate) fn f64_param(&self, key: &str, default: f64) -> f64 {
+        self.params
+            .get(key)
+            .and_then(|v| v.as_f64())
             .unwrap_or(default)
     }
 
@@ -225,21 +232,21 @@ impl PostEffect {
             .unwrap_or(default)
     }
 
-    fn bool_param(&self, key: &str, default: bool) -> bool {
+    pub(crate) fn bool_param(&self, key: &str, default: bool) -> bool {
         self.params
             .get(key)
             .and_then(|v| v.as_bool())
             .unwrap_or(default)
     }
 
-    fn str_param<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
+    pub(crate) fn str_param<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
         self.params
             .get(key)
             .and_then(|v| v.as_str())
             .unwrap_or(default)
     }
 
-    fn hex_param(&self, key: &str, default: [u8; 3]) -> [u8; 3] {
+    pub(crate) fn hex_param(&self, key: &str, default: [u8; 3]) -> [u8; 3] {
         if let Some(s) = self.params.get(key).and_then(|v| v.as_str()) {
             let clean = s.trim().trim_start_matches('#');
             if clean.len() == 3 {
@@ -2926,6 +2933,6 @@ fn apply_frontend_effect(image: &mut RgbaImage, eff: &PostEffect) -> bool {
 
             true
         }
-        _ => false,
+        _ => crate::glyphforge_effects::dispatch_glyphforge_effect(image, eff),
     }
 }

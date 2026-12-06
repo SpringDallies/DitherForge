@@ -4,9 +4,12 @@ import { GifEncoder } from './gifEncoder.ts';
 // @ts-ignore
 import { applyDitherAlgorithm } from '../dither-engine/algorithms.js';
 import { isLegacyAlgorithm, applyLegacyAlgorithm } from '../algorithms/legacy';
+import { isGlyphForgeAlgorithm, applyGlyphForgeAlgorithm } from '../algorithms/glyphforge';
+import { isCustomAlgorithm, applyCustomAlgorithm } from '../algorithms/custom';
 import { applyEffectPipeline } from '../effects';
 // @ts-ignore
 import { BUILTIN_PALETTES } from '../dither-engine/palettes.js';
+import { findAppPaletteById } from './customPalettes';
 // @ts-ignore
 import { applyTweaksFast, rotateHueHsvBuffer, rotateHueHsvPixel } from './fastTweaks.ts';
 import { useAppStore } from '../state/useAppStore';
@@ -16,16 +19,44 @@ import {
   DEFAULT_ASCII_SETTINGS,
   renderAsciiFrame,
   renderAsciiVectorToCanvas,
+  usesCustomAsciiRasterizer,
   type AsciiGridFrame,
   type AsciiSettings,
   type GlyphAtlasData
 } from '../ascii';
 import { buildAtlasForAsciiSettings } from '../ascii/workerAtlasSync';
 import { ASCII_RENDER_EFFECT_ID, effectParamsToAsciiSettings } from '../effects/texture/asciiRender';
+import {
+  createExportWorkerPool,
+  type ExportProgressPhase,
+  type ExportWorkerPool,
+} from '../workers/exportWorkerPool';
+import {
+  createWebCodecsEncodeSession,
+  WebCodecsSequentialVideoExtractor,
+  type VideoContainerFormat,
+} from './webCodecsVideo';
+
+export type { ExportProgressPhase };
 
 export interface ExportGifOptions {
-  onProgress?: (progress: number, frameIndex: number, totalFrames: number) => void;
+  onProgress?: (
+    progress: number,
+    frameIndex: number,
+    totalFrames: number,
+    phase?: ExportProgressPhase
+  ) => void;
   scale?: number;
+  signal?: AbortSignal;
+  useGlobalPalette?: boolean;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    const err = new Error('Export cancelled');
+    err.name = 'AbortError';
+    throw err;
+  }
 }
 
 function applyEasing(t: number, mode: string): number {
@@ -201,19 +232,29 @@ let exportAsciiOutScratch: Uint8ClampedArray | null = null;
  * Evaluates all animation tracks at timestamp `t` and renders the dithered + post-processed
  * frame into `workBuffer` / `frameImageData`.
  */
-export function renderDeterministicAnimationFrame(
-  storeState: any,
-  basePixels: Uint8ClampedArray,
-  width: number,
-  height: number,
-  t: number,
-  frameIdx: number,
-  workBuffer: Uint8ClampedArray,
-  frameImageData: ImageData,
-  cacheHooks?: AdjustmentCacheHooks,
-  isStaticSource = true,
-  outGridRef?: AsciiGridOutputRef
-): void {
+interface EvaluatedFrameConfig {
+  renderMode: string;
+  algorithmId: string;
+  isDedicatedAscii: boolean;
+  customCharsets: any[];
+  effBrightness: number;
+  effContrast: number;
+  effSaturation: number;
+  effHue: number;
+  effGamma: number;
+  effBlur: number;
+  effDenoise: number;
+  effHighlight: number;
+  effDepth: number;
+  effAlgoParams: Record<string, any>;
+  effEffects: any[];
+  effAsciiSettings: AsciiSettings;
+  animatedNoiseActive: boolean;
+  slicedPalette: number[][];
+  resolvedFps: number;
+}
+
+function evaluateFrameConfigAtTime(storeState: any, t: number): EvaluatedFrameConfig {
   const {
     renderMode = 'dither',
     asciiSettings = DEFAULT_ASCII_SETTINGS,
@@ -238,7 +279,9 @@ export function renderDeterministicAnimationFrame(
     effects = []
   } = storeState;
 
-  const isDedicatedAscii = renderMode === 'ascii' || (typeof algorithmId === 'string' && algorithmId.startsWith('ascii-'));
+  const isDedicatedAscii =
+    renderMode === 'ascii' ||
+    (typeof algorithmId === 'string' && algorithmId.startsWith('ascii-'));
 
   const resolvedBaseParams =
     currentParams && Object.keys(currentParams).length > 0
@@ -258,7 +301,10 @@ export function renderDeterministicAnimationFrame(
   let effPaletteHueShift = 0;
   let effPaletteCycle = 0;
 
-  const effAlgoParams: Record<string, any> = { ...resolvedBaseParams };
+  const effAlgoParams: Record<string, any> = {
+    ...resolvedBaseParams,
+    ...(storeState.colorMatching ? { colorMatching: storeState.colorMatching } : {}),
+  };
   const effEffects = effects.map((e: any) => ({ ...e, params: { ...e.params } }));
   let animatedNoiseActive = false;
 
@@ -272,7 +318,7 @@ export function renderDeterministicAnimationFrame(
         algoParams: asciiSettings?.algoParams ? { ...asciiSettings.algoParams } : {},
         asciiEffects: Array.isArray(asciiSettings?.asciiEffects)
           ? asciiSettings.asciiEffects.map((e: any) => ({ ...e, params: { ...e.params } }))
-          : []
+          : [],
       }
     : asciiSettings;
 
@@ -340,59 +386,9 @@ export function renderDeterministicAnimationFrame(
     }
   }
 
-  const byteLen = width * height * 4;
-  const adjustmentsSig = isStaticSource
-    ? `${effBrightness.toFixed(3)}:${effContrast.toFixed(3)}:${effSaturation.toFixed(3)}:${effHue.toFixed(3)}:${effGamma.toFixed(3)}:${effBlur.toFixed(3)}:${effDenoise.toFixed(3)}:${effHighlight.toFixed(3)}`
-    : '';
-
-  const cachedAdjusted =
-    isStaticSource && cacheHooks ? cacheHooks.getCachedAdjusted(adjustmentsSig) : null;
-
-  if (cachedAdjusted) {
-    workBuffer.set(cachedAdjusted);
-  } else {
-    // 1. Copy source base pixels into workBuffer
-    workBuffer.set(basePixels);
-
-    // 2. Apply fast adjustments (brightness, contrast, saturation, gamma, hue)
-    applyTweaksFast(workBuffer, width, height, {
-      brightness: effBrightness / 100,
-      contrast: effContrast / 100,
-      saturation: effSaturation / 100,
-      gamma: effGamma,
-      hue: effHue
-    });
-
-    // 3. Extended adjustments (blur, denoise, highlight)
-    if (effBlur > 0 || effDenoise > 0 || effHighlight !== 0) {
-      applyExtendedAdjustments(workBuffer, width, height, effBlur, effDenoise, effHighlight);
-    }
-
-    if (isStaticSource && cacheHooks) {
-      cacheHooks.setCachedAdjusted(adjustmentsSig, workBuffer);
-    }
-  }
-
-  // 5. Temporal noise (exact deterministic parity with CenterViewport)
-  const activeNoiseVal = Number(effAlgoParams.noiseAmount ?? effAlgoParams.noise ?? 0);
-  if (!isDedicatedAscii && (animatedNoiseActive || activeNoiseVal > 0) && activeNoiseVal > 0) {
-    const seedOffset = animatedNoiseActive ? frameIdx * 1337 : 42;
-    const amp = activeNoiseVal * 110;
-    for (let i = 0; i < byteLen; i += 4) {
-      const hash = Math.sin((i >> 2) * 12.9898 + seedOffset) * 43758.5453;
-      const n = (hash - Math.floor(hash) - 0.5) * amp;
-      workBuffer[i] = Math.max(0, Math.min(255, workBuffer[i] + n));
-      workBuffer[i + 1] = Math.max(0, Math.min(255, workBuffer[i + 1] + n));
-      workBuffer[i + 2] = Math.max(0, Math.min(255, workBuffer[i + 2] + n));
-    }
-  }
-
-  // 6. Effective palette calculation
   let basePalette: number[][];
   if (previewPaletteId) {
-    const previewPal =
-      BUILTIN_PALETTES.find((p: any) => p.id === previewPaletteId) ||
-      savedPalettes.find((p: any) => p.id === previewPaletteId);
+    const previewPal = findAppPaletteById(previewPaletteId, savedPalettes);
     basePalette = previewPal ? previewPal.colors : workingPalette;
   } else {
     basePalette =
@@ -415,7 +411,138 @@ export function renderDeterministicAnimationFrame(
     });
   }
 
-  const resolvedFps = storeState.fps || 30;
+  return {
+    renderMode,
+    algorithmId,
+    isDedicatedAscii,
+    customCharsets,
+    effBrightness,
+    effContrast,
+    effSaturation,
+    effHue,
+    effGamma,
+    effBlur,
+    effDenoise,
+    effHighlight,
+    effDepth,
+    effAlgoParams,
+    effEffects,
+    effAsciiSettings,
+    animatedNoiseActive,
+    slicedPalette,
+    resolvedFps: storeState.fps || 30,
+  };
+}
+
+function applyPreAdjustmentsAndNoise(
+  cfg: EvaluatedFrameConfig,
+  basePixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+  frameIdx: number,
+  targetBuffer: Uint8ClampedArray,
+  cacheHooks?: AdjustmentCacheHooks,
+  isStaticSource = true,
+  allowWorkerTweaks = false
+): { tweaksAppliedOnMain: boolean } {
+  const byteLen = width * height * 4;
+  const adjustmentsSig = isStaticSource
+    ? `${cfg.effBrightness.toFixed(3)}:${cfg.effContrast.toFixed(3)}:${cfg.effSaturation.toFixed(3)}:${cfg.effHue.toFixed(3)}:${cfg.effGamma.toFixed(3)}:${cfg.effBlur.toFixed(3)}:${cfg.effDenoise.toFixed(3)}:${cfg.effHighlight.toFixed(3)}`
+    : '';
+
+  const cachedAdjusted =
+    isStaticSource && cacheHooks ? cacheHooks.getCachedAdjusted(adjustmentsSig) : null;
+
+  const activeNoiseVal = Number(cfg.effAlgoParams.noiseAmount ?? cfg.effAlgoParams.noise ?? 0);
+  const needsNoise =
+    !cfg.isDedicatedAscii && (cfg.animatedNoiseActive || activeNoiseVal > 0) && activeNoiseVal > 0;
+  const needsExtAdj = cfg.effBlur > 0 || cfg.effDenoise > 0 || cfg.effHighlight !== 0;
+
+  let tweaksAppliedOnMain = true;
+  if (cachedAdjusted) {
+    targetBuffer.set(cachedAdjusted);
+  } else {
+    targetBuffer.set(basePixels);
+    if (!allowWorkerTweaks || isStaticSource || needsExtAdj || needsNoise) {
+      applyTweaksFast(targetBuffer, width, height, {
+        brightness: cfg.effBrightness / 100,
+        contrast: cfg.effContrast / 100,
+        saturation: cfg.effSaturation / 100,
+        gamma: cfg.effGamma,
+        hue: cfg.effHue,
+      });
+      if (needsExtAdj) {
+        applyExtendedAdjustments(
+          targetBuffer,
+          width,
+          height,
+          cfg.effBlur,
+          cfg.effDenoise,
+          cfg.effHighlight
+        );
+      }
+      if (isStaticSource && cacheHooks) {
+        cacheHooks.setCachedAdjusted(adjustmentsSig, targetBuffer);
+      }
+    } else {
+      tweaksAppliedOnMain = false;
+    }
+  }
+
+  if (needsNoise) {
+    const seedOffset = cfg.animatedNoiseActive ? frameIdx * 1337 : 42;
+    const amp = activeNoiseVal * 110;
+    for (let i = 0; i < byteLen; i += 4) {
+      const hash = Math.sin((i >> 2) * 12.9898 + seedOffset) * 43758.5453;
+      const n = (hash - Math.floor(hash) - 0.5) * amp;
+      targetBuffer[i] = Math.max(0, Math.min(255, targetBuffer[i] + n));
+      targetBuffer[i + 1] = Math.max(0, Math.min(255, targetBuffer[i + 1] + n));
+      targetBuffer[i + 2] = Math.max(0, Math.min(255, targetBuffer[i + 2] + n));
+    }
+  }
+
+  return { tweaksAppliedOnMain };
+}
+
+export function renderDeterministicAnimationFrame(
+  storeState: any,
+  basePixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+  t: number,
+  frameIdx: number,
+  workBuffer: Uint8ClampedArray,
+  frameImageData: ImageData,
+  cacheHooks?: AdjustmentCacheHooks,
+  isStaticSource = true,
+  outGridRef?: AsciiGridOutputRef
+): void {
+  const cfg = evaluateFrameConfigAtTime(storeState, t);
+  const {
+    algorithmId,
+    isDedicatedAscii,
+    customCharsets,
+    effDepth,
+    effAlgoParams,
+    effEffects,
+    effAsciiSettings,
+    animatedNoiseActive,
+    slicedPalette,
+    resolvedFps,
+  } = cfg;
+
+  const byteLen = width * height * 4;
+  applyPreAdjustmentsAndNoise(
+    cfg,
+    basePixels,
+    width,
+    height,
+    frameIdx,
+    workBuffer,
+    cacheHooks,
+    isStaticSource,
+    false
+  );
 
   if (isDedicatedAscii) {
     const dedicatedAtlas = buildAtlasForAsciiSettings(
@@ -460,16 +587,45 @@ export function renderDeterministicAnimationFrame(
       scale: effAlgoParams.scale ?? 1.0,
       noise: effNoise,
       noiseAmount: effNoise,
-      randomVal: effNoise,
-      errorStrength: effAlgoParams.diffusionStrength ?? 1.0,
-      strength: effAlgoParams.diffusionStrength ?? 1.0
+      randomVal: effNoise
     };
 
     if (frameImageData.data !== workBuffer) {
       frameImageData.data.set(workBuffer);
     }
 
-    if (isLegacyAlgorithm(algorithmId)) {
+    if (isGlyphForgeAlgorithm(algorithmId)) {
+      const gfOut = applyGlyphForgeAlgorithm(
+        width,
+        height,
+        frameImageData.data,
+        slicedPalette,
+        algorithmId,
+        {
+          ...mappedControls,
+          threshold: effAlgoParams.threshold ?? 0.5,
+          scale: mappedControls.scale,
+          noiseAmount: effNoise,
+          temporalSeed: animatedNoiseActive ? frameIdx : 0
+        }
+      );
+      frameImageData.data.set(gfOut);
+    } else if (isCustomAlgorithm(algorithmId)) {
+      const saOut = applyCustomAlgorithm(
+        width,
+        height,
+        frameImageData.data,
+        slicedPalette,
+        algorithmId,
+        {
+          ...mappedControls,
+          threshold: effAlgoParams.threshold ?? 0.5,
+          scale: mappedControls.scale,
+          noiseAmount: effNoise
+        }
+      );
+      frameImageData.data.set(saOut);
+    } else if (isLegacyAlgorithm(algorithmId)) {
       const legacyOut = applyLegacyAlgorithm(
         width,
         height,
@@ -620,7 +776,10 @@ export function renderFullResolutionExportCanvas(storeState: any): HTMLCanvasEle
     outGridRef
   );
 
-  if (isAscii && outGridRef.grid) {
+  const exportAsciiAlgo = storeState.algorithmId?.startsWith('ascii-')
+    ? storeState.algorithmId
+    : (storeState.asciiSettings?.algorithmId || DEFAULT_ASCII_SETTINGS.algorithmId);
+  if (isAscii && outGridRef.grid && !usesCustomAsciiRasterizer(exportAsciiAlgo)) {
     renderAsciiVectorToCanvas(
       outGridRef.grid,
       storeState.asciiSettings || DEFAULT_ASCII_SETTINGS,
@@ -911,55 +1070,137 @@ export function getExportCanvas(): HTMLCanvasElement | null {
  * All frames are evaluated analytically from timeline keyframes and rendered
  * into isolated memory buffers, then passed directly into GifEncoder.
  */
-export async function exportAnimatedGif(
-  storeState: any,
-  options: ExportGifOptions = {}
-): Promise<Uint8Array> {
-  const {
-    sourceImageData,
-    duration = 5,
-    fps = 30,
-    playbackSpeed = 1
-  } = storeState;
+interface VideoSourceExtractorHandle {
+  isStatic: boolean;
+  getFrame: (tSec: number, signal?: AbortSignal) => Promise<Uint8ClampedArray>;
+  dispose: () => void;
+}
 
-  if (!sourceImageData) {
-    throw new Error('No active image loaded to export');
+async function openVideoSourceExtractor(
+  sourceVideoUrl: string | null | undefined,
+  staticData: Uint8ClampedArray,
+  width: number,
+  height: number,
+  fallbackDuration: number,
+  playbackMode: string | undefined
+): Promise<VideoSourceExtractorHandle> {
+  if (!sourceVideoUrl) {
+    return {
+      isStatic: true,
+      getFrame: async () => staticData,
+      dispose: () => {},
+    };
   }
 
-  const width = sourceImageData.width;
-  const height = sourceImageData.height;
-  const totalPixels = width * height;
-  const byteLen = totalPixels * 4;
+  // Fast path: WebCodecs VideoDecoder sequential pass (zero <video>.currentTime seek stalls)
+  const webCodecsExt = await WebCodecsSequentialVideoExtractor.tryCreate(
+    sourceVideoUrl,
+    width,
+    height
+  );
+  if (webCodecsExt) {
+    const vidDur = webCodecsExt.videoDuration || fallbackDuration || 1;
+    return {
+      isStatic: false,
+      getFrame: async (tSec: number, signal?: AbortSignal) => {
+        const targetVidTime =
+          playbackMode === 'looped'
+            ? tSec % vidDur
+            : tSec >= vidDur
+            ? Math.max(0, vidDur - 0.001)
+            : tSec;
+        return webCodecsExt.extractFrameAtTime(targetVidTime, signal);
+      },
+      dispose: () => webCodecsExt.dispose(),
+    };
+  }
 
-  // 1. Calculate Frame Delays and Sampling Density:
-  // GIF delay resolution is in centiseconds (1/100 s).
-  // Target export FPS clamped to standard GIF range (5..30 FPS).
-  const targetFps = Math.min(30, Math.max(5, Math.round(fps || 20)));
-  const delayCs = Math.max(2, Math.round(100 / targetFps));
-  const delaySec = delayCs / 100; // actual real display time per GIF frame in seconds
-  const delayMs = delayCs * 10;   // in milliseconds for GifEncoder
+  // Graceful fallback: persistent offscreen <video>
+  const offscreenVid = document.createElement('video');
+  offscreenVid.src = sourceVideoUrl;
+  offscreenVid.muted = true;
+  offscreenVid.playsInline = true;
+  offscreenVid.crossOrigin = 'anonymous';
+  offscreenVid.preload = 'auto';
+  await new Promise<void>((resolve) => {
+    const onReady = () => {
+      offscreenVid.removeEventListener('loadeddata', onReady);
+      offscreenVid.removeEventListener('error', onReady);
+      resolve();
+    };
+    if (offscreenVid.readyState >= 2) {
+      resolve();
+    } else {
+      offscreenVid.addEventListener('loadeddata', onReady);
+      offscreenVid.addEventListener('error', onReady);
+    }
+  });
+  const vidExtractCanvas = document.createElement('canvas');
+  vidExtractCanvas.width = width;
+  vidExtractCanvas.height = height;
+  const vidExtractCtx = vidExtractCanvas.getContext('2d', { willReadFrequently: true });
+  if (!vidExtractCtx) {
+    throw new Error('Failed to create 2D video extraction context');
+  }
 
-  // Effective playback speed multiplier:
-  // At 2x speed, timeline advances by (delaySec * 2) per displayed frame.
-  // Result: total playback time of the GIF is duration / playbackSpeed.
-  const speed = Math.max(0.1, Number(playbackSpeed) || 1);
-  const timelineStep = delaySec * speed;
-  const totalFrames = Math.max(1, Math.ceil(duration / timelineStep));
+  return {
+    isStatic: false,
+    getFrame: async (tSec: number, signal?: AbortSignal) => {
+      throwIfAborted(signal);
+      const vidDur = offscreenVid.duration || fallbackDuration || 1;
+      const targetVidTime =
+        playbackMode === 'looped'
+          ? tSec % vidDur
+          : tSec >= vidDur
+          ? Math.max(0, vidDur - 0.001)
+          : tSec;
+      await seekExportVideoToTime(offscreenVid, targetVidTime);
+      throwIfAborted(signal);
+      vidExtractCtx.clearRect(0, 0, width, height);
+      vidExtractCtx.drawImage(offscreenVid, 0, 0, width, height);
+      return vidExtractCtx.getImageData(0, 0, width, height).data;
+    },
+    dispose: () => {
+      offscreenVid.pause();
+      offscreenVid.src = '';
+      try {
+        offscreenVid.load();
+      } catch {}
+      vidExtractCanvas.width = 0;
+      vidExtractCanvas.height = 0;
+    },
+  };
+}
 
-  // Initialize GifEncoder with exact logical screen dimensions
-  const encoder = new GifEncoder(width, height, 0); // 0 = loop forever
+function createThrottledProgress(
+  onProgress?: (
+    progress: number,
+    frameIndex: number,
+    totalFrames: number,
+    phase?: ExportProgressPhase
+  ) => void
+) {
+  let lastEmitMs = 0;
+  return (
+    phase: ExportProgressPhase,
+    frameIndex: number,
+    totalFrames: number,
+    force = false
+  ) => {
+    if (!onProgress) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (force || frameIndex >= totalFrames || now - lastEmitMs >= 66) {
+      lastEmitMs = now;
+      const pct = totalFrames > 0 ? Math.min(1, frameIndex / totalFrames) : 1;
+      onProgress(pct, frameIndex, totalFrames, phase);
+    }
+  };
+}
 
-  // Reusable buffers for offscreen frame processing to avoid GC pressure
-  const workBuffer = new Uint8ClampedArray(byteLen);
-  const frameImageData: any =
-    typeof ImageData !== 'undefined'
-      ? new ImageData(workBuffer, width, height)
-      : { width, height, data: workBuffer };
-
+function createStaticCacheHooks(): AdjustmentCacheHooks {
   let cachedAdjustedBuffer: Uint8ClampedArray | null = null;
   let lastAdjustmentsSig = '';
-
-  const cacheHooks: AdjustmentCacheHooks = {
+  return {
     getCachedAdjusted: (sig: string) =>
       lastAdjustmentsSig === sig && cachedAdjustedBuffer ? cachedAdjustedBuffer : null,
     setCachedAdjusted: (sig: string, buf: Uint8ClampedArray) => {
@@ -968,41 +1209,361 @@ export async function exportAnimatedGif(
       }
       cachedAdjustedBuffer.set(buf);
       lastAdjustmentsSig = sig;
-    }
+    },
   };
+}
 
-  for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
-    const t = Math.min(duration, frameIdx * timelineStep);
+async function processFrameIntoWorkerBuffer(
+  pool: ExportWorkerPool,
+  storeState: any,
+  basePixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+  t: number,
+  frameIdx: number,
+  cacheHooks: AdjustmentCacheHooks,
+  isStaticSource: boolean,
+  pinToSingleWorker: boolean,
+  signal?: AbortSignal
+): Promise<ArrayBuffer> {
+  const cfg = evaluateFrameConfigAtTime(storeState, t);
+  const byteLen = width * height * 4;
+  const sendBuf = new Uint8ClampedArray(byteLen);
 
-    renderDeterministicAnimationFrame(
-      storeState,
-      sourceImageData.data,
+  const { tweaksAppliedOnMain } = applyPreAdjustmentsAndNoise(
+    cfg,
+    basePixels,
+    width,
+    height,
+    frameIdx,
+    sendBuf,
+    cacheHooks,
+    isStaticSource,
+    true
+  );
+
+  const activeNoiseVal = Number(cfg.effAlgoParams.noiseAmount ?? cfg.effAlgoParams.noise ?? 0);
+  const temporal = storeState.temporal;
+  const response = await pool.processFrame(
+    {
+      buffer: sendBuf.buffer,
       width,
       height,
-      t,
-      frameIdx,
-      workBuffer,
-      frameImageData,
-      cacheHooks,
-      true
-    );
+      tweaks: {
+        brightness: cfg.effBrightness / 100,
+        contrast: cfg.effContrast / 100,
+        saturation: cfg.effSaturation / 100,
+        gamma: cfg.effGamma,
+        hue: cfg.effHue,
+      },
+      algorithmId: cfg.algorithmId,
+      palette: cfg.slicedPalette,
+      params: {
+        ...cfg.effAlgoParams,
+        depth: cfg.effDepth,
+        noiseAmount: activeNoiseVal,
+        noise: activeNoiseVal,
+        randomVal: activeNoiseVal,
+        temporalSeed: cfg.animatedNoiseActive ? frameIdx : 0,
+      },
+      effects: cfg.effEffects,
+      temporal: temporal
+        ? { ...temporal, frameIndex: frameIdx }
+        : {
+            patternId: 'none',
+            intensity: 0,
+            speed: 1,
+            frameIndex: frameIdx,
+            isPlaying: true,
+          },
+      renderMode: cfg.renderMode === 'ascii' ? 'ascii' : 'dither',
+      asciiSettings: cfg.effAsciiSettings,
+      customCharsets: cfg.customCharsets,
+      frameIndex: frameIdx,
+      time: t,
+      fps: cfg.resolvedFps,
+      previewScale: 1,
+      isExport: true,
+      skipTweaks: tweaksAppliedOnMain,
+    },
+    { signal, pinToSingleWorker }
+  );
 
-    // 9. Add frame directly to GIF encoder
-    encoder.addFrame(workBuffer, { delay: delayMs, dispose: 2 });
+  return response.buffer!;
+}
 
-    if (options.onProgress) {
-      options.onProgress((frameIdx + 1) / totalFrames, frameIdx + 1, totalFrames);
+export async function exportAnimatedGif(
+  storeState: any,
+  options: ExportGifOptions = {}
+): Promise<Uint8Array> {
+  const {
+    sourceImageData,
+    sourceVideoUrl,
+    videoPlaybackMode,
+    duration = 5,
+    fps = 30,
+    playbackSpeed = 1,
+    animationTracks = [],
+    effects = [],
+  } = storeState;
+
+  if (!sourceImageData) {
+    throw new Error('No active image loaded to export');
+  }
+  throwIfAborted(options.signal);
+
+  const width = sourceImageData.width;
+  const height = sourceImageData.height;
+  const byteLen = width * height * 4;
+
+  const targetFps = Math.min(30, Math.max(5, Math.round(fps || 20)));
+  const delayCs = Math.max(2, Math.round(100 / targetFps));
+  const delaySec = delayCs / 100;
+  const delayMs = delayCs * 10;
+
+  const speed = Math.max(0.1, Number(playbackSpeed) || 1);
+  const timelineStep = delaySec * speed;
+  const totalFrames = Math.max(1, Math.ceil(duration / timelineStep));
+
+  const initCfg = evaluateFrameConfigAtTime(storeState, 0);
+  const hasAnimatedPalette = Array.isArray(animationTracks)
+    ? animationTracks.some(
+        (tr: any) =>
+          tr &&
+          tr.category === 'palette' &&
+          (tr.property === 'paletteHueShift' ||
+            tr.property === 'paletteCycle' ||
+            tr.property === 'paletteDepth')
+      )
+    : false;
+  const hasFrameEcho = Array.isArray(effects)
+    ? effects.some(
+        (e: any) => e && e.enabled && (e.id === 'frame_echo' || e.type === 'frame_echo' || e.type === 'frameEcho')
+      )
+    : false;
+
+  const globalPalette =
+    options.useGlobalPalette !== false &&
+    !hasAnimatedPalette &&
+    !initCfg.isDedicatedAscii &&
+    initCfg.slicedPalette.length >= 2 &&
+    initCfg.slicedPalette.length <= 256
+      ? initCfg.slicedPalette
+      : undefined;
+
+  const emitProgress = createThrottledProgress(options.onProgress);
+  const cacheHooks = createStaticCacheHooks();
+  const extractor = await openVideoSourceExtractor(
+    sourceVideoUrl,
+    sourceImageData.data,
+    width,
+    height,
+    duration,
+    videoPlaybackMode
+  );
+
+  if (typeof Worker !== 'undefined') {
+    let pool: ExportWorkerPool | null = null;
+    let gifWorker: Worker | null = null;
+    try {
+      gifWorker = new Worker(new URL('../workers/gifExport.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+    } catch {
+      gifWorker = null;
     }
 
-    // Non-blocking UI yield every 3 frames
-    if (frameIdx % 3 === 0 && totalFrames > 3) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+    if (gifWorker) {
+      pool = createExportWorkerPool(6, hasFrameEcho ? 1 : totalFrames);
+      const signal = options.signal;
+
+      const onAbort = () => {
+        pool?.dispose();
+        if (gifWorker) {
+          try {
+            gifWorker.postMessage({ type: 'abort' });
+            gifWorker.terminate();
+          } catch {}
+        }
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const onMsg = (ev: MessageEvent<any>) => {
+            if (ev.data?.type === 'ready') {
+              cleanup();
+              resolve();
+            } else if (ev.data?.type === 'error') {
+              cleanup();
+              reject(new Error(ev.data.error || 'GIF worker initialization failed'));
+            }
+          };
+          const onErr = (ev: ErrorEvent) => {
+            cleanup();
+            reject(new Error(ev.message || 'GIF worker error'));
+          };
+          const cleanup = () => {
+            gifWorker?.removeEventListener('message', onMsg);
+            gifWorker?.removeEventListener('error', onErr);
+          };
+          gifWorker!.addEventListener('message', onMsg);
+          gifWorker!.addEventListener('error', onErr);
+          gifWorker!.postMessage({
+            type: 'init',
+            width,
+            height,
+            loopCount: 0,
+            globalPalette,
+          });
+        });
+
+        const gifDonePromise = new Promise<Uint8Array>((resolve, reject) => {
+          const onMsg = (ev: MessageEvent<any>) => {
+            const m = ev.data;
+            if (!m) return;
+            if (m.type === 'progress') {
+              emitProgress('encoding', m.currentFrame, m.totalFrames, m.currentFrame >= m.totalFrames);
+            } else if (m.type === 'done') {
+              cleanup();
+              resolve(new Uint8Array(m.buffer));
+            } else if (m.type === 'error') {
+              cleanup();
+              reject(new Error(m.error || 'GIF encoding worker failed'));
+            }
+          };
+          const onErr = (ev: ErrorEvent) => {
+            cleanup();
+            reject(new Error(ev.message || 'GIF worker failed'));
+          };
+          const onSigAbort = () => {
+            cleanup();
+            const err = new Error('Export cancelled');
+            err.name = 'AbortError';
+            reject(err);
+          };
+          const cleanup = () => {
+            gifWorker?.removeEventListener('message', onMsg);
+            gifWorker?.removeEventListener('error', onErr);
+            signal?.removeEventListener('abort', onSigAbort);
+          };
+          gifWorker!.addEventListener('message', onMsg);
+          gifWorker!.addEventListener('error', onErr);
+          signal?.addEventListener('abort', onSigAbort, { once: true });
+        });
+        gifDonePromise.catch(() => {});
+
+        const batchSize = hasFrameEcho ? 1 : Math.min(pool.maxConcurrency, 6);
+        for (let start = 0; start < totalFrames; start += batchSize) {
+          throwIfAborted(signal);
+          const end = Math.min(totalFrames, start + batchSize);
+
+          const batchPromises: Promise<ArrayBuffer>[] = [];
+          for (let frameIdx = start; frameIdx < end; frameIdx++) {
+            const t = Math.min(duration, frameIdx * timelineStep);
+            if (!extractor.isStatic) {
+              emitProgress('decoding', frameIdx + 1, totalFrames);
+            }
+            const basePixels = await extractor.getFrame(t, signal);
+            throwIfAborted(signal);
+            batchPromises.push(
+              processFrameIntoWorkerBuffer(
+                pool,
+                storeState,
+                basePixels,
+                width,
+                height,
+                t,
+                frameIdx,
+                cacheHooks,
+                extractor.isStatic,
+                hasFrameEcho,
+                signal
+              )
+            );
+          }
+
+          const batchBuffers = await Promise.all(batchPromises);
+          throwIfAborted(signal);
+          emitProgress('dithering', end, totalFrames);
+
+          for (let b = 0; b < batchBuffers.length; b++) {
+            const buf = batchBuffers[b];
+            const fIdx = start + b;
+            gifWorker.postMessage(
+              {
+                type: 'addFrame',
+                frameIndex: fIdx,
+                totalFrames,
+                buffer: buf,
+                options: {
+                  delay: delayMs,
+                  useGlobalPalette: Boolean(globalPalette),
+                },
+              },
+              [buf]
+            );
+          }
+        }
+
+        throwIfAborted(signal);
+        gifWorker.postMessage({ type: 'finish' });
+        const gifBytes = await gifDonePromise;
+        emitProgress('encoding', totalFrames, totalFrames, true);
+        return gifBytes;
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
+        pool?.dispose();
+        extractor.dispose();
+        try {
+          gifWorker?.terminate();
+        } catch {}
+      }
     }
   }
 
-  // 10. Finalize stream with GIF trailer byte 0x3B
-  const gifBytes = encoder.finish();
-  return gifBytes;
+  try {
+    const encoder = new GifEncoder(width, height, 0, globalPalette);
+    const workBuffer = new Uint8ClampedArray(byteLen);
+    const frameImageData: any =
+      typeof ImageData !== 'undefined'
+        ? new ImageData(workBuffer, width, height)
+        : { width, height, data: workBuffer };
+
+    for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
+      throwIfAborted(options.signal);
+      const t = Math.min(duration, frameIdx * timelineStep);
+      const basePixels = await extractor.getFrame(t, options.signal);
+
+      renderDeterministicAnimationFrame(
+        storeState,
+        basePixels,
+        width,
+        height,
+        t,
+        frameIdx,
+        workBuffer,
+        frameImageData,
+        cacheHooks,
+        extractor.isStatic
+      );
+
+      encoder.addFrame(workBuffer, {
+        delay: delayMs,
+        useGlobalPalette: Boolean(globalPalette),
+      });
+
+      emitProgress('encoding', frameIdx + 1, totalFrames, frameIdx === totalFrames - 1);
+
+      if (frameIdx % 3 === 0 && totalFrames > 3) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+
+    return encoder.finish();
+  } finally {
+    extractor.dispose();
+  }
 }
 
 /**
@@ -1010,10 +1571,27 @@ export async function exportAnimatedGif(
  */
 export async function downloadAnimatedGif(
   storeState: any,
-  onProgress?: (progress: number, frameIndex: number, totalFrames: number) => void
+  onProgress?: (
+    progress: number,
+    frameIndex: number,
+    totalFrames: number,
+    phase?: ExportProgressPhase
+  ) => void,
+  signalOrOptions?: AbortSignal | { signal?: AbortSignal; customFilename?: string }
 ): Promise<void> {
-  const bytes = await exportAnimatedGif(storeState, { onProgress });
-  const baseName = (storeState.imageFileName || 'ditherforge_export').replace(/\.[^/.]+$/, '');
+  const signal =
+    signalOrOptions && 'aborted' in signalOrOptions
+      ? (signalOrOptions as AbortSignal)
+      : (signalOrOptions as { signal?: AbortSignal } | undefined)?.signal;
+  const customName =
+    signalOrOptions && !('aborted' in signalOrOptions)
+      ? (signalOrOptions as { customFilename?: string }).customFilename
+      : undefined;
+
+  const bytes = await exportAnimatedGif(storeState, { onProgress, signal });
+  throwIfAborted(signal);
+  const rawName = customName || storeState.imageFileName || 'ditherforge_export';
+  const baseName = rawName.replace(/\.[^/.]+$/, '');
   const blob = new Blob([bytes as any], { type: 'image/gif' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1022,7 +1600,7 @@ export async function downloadAnimatedGif(
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 
@@ -1108,25 +1686,33 @@ async function seekExportVideoToTime(vid: HTMLVideoElement, targetVidTime: numbe
 export async function exportAnimatedVideoFfmpeg(
   storeState: any,
   format: 'mp4' | 'mov' | 'webm' = 'mp4',
-  onProgress?: (progress: number, frameIndex: number, totalFrames: number) => void,
-  customFilename?: string
+  onProgress?: (
+    progress: number,
+    frameIndex: number,
+    totalFrames: number,
+    phase?: ExportProgressPhase
+  ) => void,
+  customFilename?: string,
+  signal?: AbortSignal
 ): Promise<void> {
   const {
     sourceImageData,
     sourceVideoUrl,
+    videoPlaybackMode,
     duration = 5,
     fps = 30,
     playbackSpeed = 1,
-    imageFileName = 'ditherforge_export'
+    imageFileName = 'ditherforge_export',
+    effects = [],
   } = storeState;
 
   if (!sourceImageData) {
     throw new Error('No active image loaded to export');
   }
+  throwIfAborted(signal);
 
   const width = sourceImageData.width;
   const height = sourceImageData.height;
-  const byteLen = width * height * 4;
 
   const targetFps = Math.min(60, Math.max(1, Math.round(fps || 30)));
   const frameWallSec = 1 / targetFps;
@@ -1140,36 +1726,14 @@ export async function exportAnimatedVideoFfmpeg(
   const timestamp = Date.now();
   const tempPath = `df_export_${timestamp}.${ext}`;
 
-  let offscreenVid: HTMLVideoElement | null = null;
-  let vidExtractCanvas: HTMLCanvasElement | null = null;
-  let vidExtractCtx: CanvasRenderingContext2D | null = null;
-
-  if (sourceVideoUrl) {
-    offscreenVid = document.createElement('video');
-    offscreenVid.src = sourceVideoUrl;
-    offscreenVid.muted = true;
-    offscreenVid.playsInline = true;
-    offscreenVid.crossOrigin = 'anonymous';
-    offscreenVid.preload = 'auto';
-    await new Promise<void>((resolve) => {
-      if (!offscreenVid) return resolve();
-      const onReady = () => {
-        offscreenVid?.removeEventListener('loadeddata', onReady);
-        offscreenVid?.removeEventListener('error', onReady);
-        resolve();
-      };
-      if (offscreenVid.readyState >= 2) {
-        resolve();
-      } else {
-        offscreenVid.addEventListener('loadeddata', onReady);
-        offscreenVid.addEventListener('error', onReady);
-      }
-    });
-    vidExtractCanvas = document.createElement('canvas');
-    vidExtractCanvas.width = width;
-    vidExtractCanvas.height = height;
-    vidExtractCtx = vidExtractCanvas.getContext('2d', { willReadFrequently: true });
-  }
+  const extractor = await openVideoSourceExtractor(
+    sourceVideoUrl,
+    sourceImageData.data,
+    width,
+    height,
+    duration,
+    videoPlaybackMode
+  );
 
   const sessionId = await ffmpegService.startStream(
     tempPath,
@@ -1180,80 +1744,74 @@ export async function exportAnimatedVideoFfmpeg(
     Boolean(sourceVideoUrl)
   );
 
-  const workBuffer = new Uint8ClampedArray(byteLen);
-  const frameImageData: any =
-    typeof ImageData !== 'undefined'
-      ? new ImageData(workBuffer, width, height)
-      : { width, height, data: workBuffer };
+  const hasFrameEcho = Array.isArray(effects)
+    ? effects.some(
+        (e: any) =>
+          e && e.enabled && (e.id === 'frame_echo' || e.type === 'frame_echo' || e.type === 'frameEcho')
+      )
+    : false;
+  const pool = createExportWorkerPool(6, hasFrameEcho ? 1 : totalFrames);
+  const cacheHooks = createStaticCacheHooks();
+  const emitProgress = createThrottledProgress(onProgress);
 
-  let cachedAdjustedBuffer: Uint8ClampedArray | null = null;
-  let lastAdjustmentsSig = '';
-
-  const cacheHooks: AdjustmentCacheHooks = {
-    getCachedAdjusted: (sig: string) =>
-      lastAdjustmentsSig === sig && cachedAdjustedBuffer ? cachedAdjustedBuffer : null,
-    setCachedAdjusted: (sig: string, buf: Uint8ClampedArray) => {
-      if (!cachedAdjustedBuffer || cachedAdjustedBuffer.length !== buf.length) {
-        cachedAdjustedBuffer = new Uint8ClampedArray(buf.length);
-      }
-      cachedAdjustedBuffer.set(buf);
-      lastAdjustmentsSig = sig;
-    }
+  const onAbort = () => {
+    pool.dispose();
+    ffmpegService.cancelStream(sessionId).catch(() => {});
   };
+  signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
-    let lastYieldWall = performance.now();
-    for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
-      const t = Math.min(duration, frameIdx * timelineStep);
+    const batchSize = hasFrameEcho ? 1 : Math.min(pool.maxConcurrency, 6);
+    for (let start = 0; start < totalFrames; start += batchSize) {
+      throwIfAborted(signal);
+      const end = Math.min(totalFrames, start + batchSize);
 
-      let frameBasePixels = sourceImageData.data;
-      const isStaticSource = !(offscreenVid && vidExtractCtx);
-      if (offscreenVid && vidExtractCtx) {
-        const vidDur = offscreenVid.duration || duration || 1;
-        const targetVidTime =
-          storeState.videoPlaybackMode === 'looped'
-            ? t % vidDur
-            : t >= vidDur
-            ? Math.max(0, vidDur - 0.001)
-            : t;
-        await seekExportVideoToTime(offscreenVid, targetVidTime);
-        vidExtractCtx.clearRect(0, 0, width, height);
-        vidExtractCtx.drawImage(offscreenVid, 0, 0, width, height);
-        frameBasePixels = vidExtractCtx.getImageData(0, 0, width, height).data;
+      const batchPromises: Promise<ArrayBuffer>[] = [];
+      for (let frameIdx = start; frameIdx < end; frameIdx++) {
+        const t = Math.min(duration, frameIdx * timelineStep);
+        if (!extractor.isStatic) {
+          emitProgress('decoding', frameIdx + 1, totalFrames);
+        }
+        const basePixels = await extractor.getFrame(t, signal);
+        throwIfAborted(signal);
+        batchPromises.push(
+          processFrameIntoWorkerBuffer(
+            pool,
+            storeState,
+            basePixels,
+            width,
+            height,
+            t,
+            frameIdx,
+            cacheHooks,
+            extractor.isStatic,
+            hasFrameEcho,
+            signal
+          )
+        );
       }
 
-      renderDeterministicAnimationFrame(
-        storeState,
-        frameBasePixels,
-        width,
-        height,
-        t,
-        frameIdx,
-        workBuffer,
-        frameImageData,
-        cacheHooks,
-        isStaticSource
-      );
+      const results = await Promise.all(batchPromises);
+      throwIfAborted(signal);
+      emitProgress('dithering', end, totalFrames);
 
-      // Write pristine raw RGBA frame to FFmpeg stream stdin
-      await ffmpegService.writeStreamFrame(sessionId, workBuffer);
-
-      if (onProgress) {
-        onProgress((frameIdx + 1) / totalFrames, frameIdx + 1, totalFrames);
-      }
-
-      // Wall-clock UI yield (>= 32ms) avoids unnecessary 4-15ms timer stalls on fast frames
-      const nowWall = performance.now();
-      if (nowWall - lastYieldWall >= 32) {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        lastYieldWall = performance.now();
+      for (let b = 0; b < results.length; b++) {
+        throwIfAborted(signal);
+        const frameView = new Uint8ClampedArray(results[b]);
+        await ffmpegService.writeStreamFrame(sessionId, frameView);
+        const fIdx = start + b + 1;
+        emitProgress('encoding', fIdx, totalFrames, fIdx === totalFrames);
       }
     }
 
+    throwIfAborted(signal);
     const exportResult = await ffmpegService.finishStream(sessionId);
-    const rawBytes = await invoke<Uint8Array>('read_binary_file', { path: exportResult.output_path });
-    const u8Bytes = new Uint8Array(rawBytes);
+    const rawBytes = await invoke<Uint8Array>('read_binary_file', {
+      path: exportResult.output_path,
+    });
+    throwIfAborted(signal);
 
+    const u8Bytes = new Uint8Array(rawBytes);
     const mime =
       ext === 'mp4'
         ? 'video/mp4'
@@ -1276,50 +1834,62 @@ export async function exportAnimatedVideoFfmpeg(
     } catch {}
     throw err;
   } finally {
-    if (offscreenVid) {
-      offscreenVid.pause();
-      offscreenVid.src = '';
-      offscreenVid.load();
-    }
-    if (vidExtractCanvas) {
-      vidExtractCanvas.width = 0;
-      vidExtractCanvas.height = 0;
-    }
+    signal?.removeEventListener('abort', onAbort);
+    pool.dispose();
+    extractor.dispose();
   }
 }
 
 /**
- * Deterministic offscreen video export (WebM / MP4 / MOV) using an isolated offscreen canvas.
- * Guarantee: Never touches the visible viewport canvas, never moves the visible playhead,
- * never triggers visible playback, and respects playbackSpeed and easing curves.
+ * Deterministic offscreen video export (WebM / MP4 / MOV) using WebCodecs + Worker Pool,
+ * falling back smoothly to FFmpeg (desktop) or MediaRecorder (legacy browsers).
  */
 export async function downloadAnimatedVideo(
   storeState: any,
   format: 'mp4' | 'mov' | 'webm' = 'webm',
-  onProgress?: (progress: number, frameIndex: number, totalFrames: number) => void,
-  customFilename?: string
+  onProgress?: (
+    progress: number,
+    frameIndex: number,
+    totalFrames: number,
+    phase?: ExportProgressPhase
+  ) => void,
+  customFilename?: string,
+  signal?: AbortSignal
 ): Promise<void> {
+  throwIfAborted(signal);
+
   // 1. In Tauri environment with FFmpeg available, prioritize native FFmpeg export
   if (ffmpegService.isTauri()) {
     try {
       const isAvail = await ffmpegService.isAvailable();
       if (isAvail) {
-        await exportAnimatedVideoFfmpeg(storeState, format, onProgress, customFilename);
+        await exportAnimatedVideoFfmpeg(
+          storeState,
+          format,
+          onProgress,
+          customFilename,
+          signal
+        );
         return;
       }
-    } catch (ffmpegErr) {
+    } catch (ffmpegErr: any) {
+      if (ffmpegErr?.name === 'AbortError' || signal?.aborted) {
+        throw ffmpegErr;
+      }
       console.warn('[downloadAnimatedVideo] Native FFmpeg export failed, using browser fallback:', ffmpegErr);
     }
   }
 
-  // 2. Browser fallback using MediaRecorder + Canvas captureStream
+  // 2. Browser fast path: WebCodecs VideoEncoder + ExportWorkerPool (+ sequential VideoDecoder)
   const {
     sourceImageData,
     sourceVideoUrl,
+    videoPlaybackMode,
     duration = 5,
     fps = 30,
     playbackSpeed = 1,
-    imageFileName = 'ditherforge_export'
+    imageFileName = 'ditherforge_export',
+    effects = [],
   } = storeState;
 
   if (!sourceImageData) {
@@ -1328,8 +1898,6 @@ export async function downloadAnimatedVideo(
 
   const width = sourceImageData.width;
   const height = sourceImageData.height;
-  const byteLen = width * height * 4;
-
   const targetFps = Math.min(60, Math.max(1, Math.round(fps || 30)));
   const frameWallSec = 1 / targetFps;
   const frameWallMs = Math.round(frameWallSec * 1000);
@@ -1337,57 +1905,143 @@ export async function downloadAnimatedVideo(
   const timelineStep = frameWallSec * speed;
   const totalFrames = Math.max(1, Math.ceil(duration / timelineStep));
 
+  const ext = format.toLowerCase() as VideoContainerFormat;
+  const rawName = customFilename || imageFileName || 'ditherforge_export';
+  const baseName = rawName.replace(/\.[^/.]+$/, '');
+  const hasFrameEcho = Array.isArray(effects)
+    ? effects.some(
+        (e: any) =>
+          e && e.enabled && (e.id === 'frame_echo' || e.type === 'frame_echo' || e.type === 'frameEcho')
+      )
+    : false;
+
+  const extractor = await openVideoSourceExtractor(
+    sourceVideoUrl,
+    sourceImageData.data,
+    width,
+    height,
+    duration,
+    videoPlaybackMode
+  );
+  const pool = createExportWorkerPool(6, hasFrameEcho ? 1 : totalFrames);
+  const cacheHooks = createStaticCacheHooks();
+  const emitProgress = createThrottledProgress(onProgress);
+
+  const webCodecsSession = await createWebCodecsEncodeSession(
+    ext === 'mp4' || ext === 'mov' || ext === 'webm' ? ext : 'webm',
+    width,
+    height,
+    targetFps
+  );
+
+  if (webCodecsSession) {
+    const onAbort = () => {
+      pool.dispose();
+      webCodecsSession.abort();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      const batchSize = hasFrameEcho ? 1 : Math.min(pool.maxConcurrency, 6);
+      for (let start = 0; start < totalFrames; start += batchSize) {
+        throwIfAborted(signal);
+        const end = Math.min(totalFrames, start + batchSize);
+
+        const batchPromises: Promise<ArrayBuffer>[] = [];
+        for (let frameIdx = start; frameIdx < end; frameIdx++) {
+          const t = Math.min(duration, frameIdx * timelineStep);
+          if (!extractor.isStatic) {
+            emitProgress('decoding', frameIdx + 1, totalFrames);
+          }
+          const basePixels = await extractor.getFrame(t, signal);
+          throwIfAborted(signal);
+          batchPromises.push(
+            processFrameIntoWorkerBuffer(
+              pool,
+              storeState,
+              basePixels,
+              width,
+              height,
+              t,
+              frameIdx,
+              cacheHooks,
+              extractor.isStatic,
+              hasFrameEcho,
+              signal
+            )
+          );
+        }
+
+        const results = await Promise.all(batchPromises);
+        throwIfAborted(signal);
+        emitProgress('dithering', end, totalFrames);
+
+        for (let b = 0; b < results.length; b++) {
+          throwIfAborted(signal);
+          const fIdx = start + b;
+          const isKey = fIdx % targetFps === 0;
+          await webCodecsSession.encodeFrame(new Uint8Array(results[b]), fIdx, isKey);
+          emitProgress('encoding', fIdx + 1, totalFrames, fIdx + 1 === totalFrames);
+        }
+      }
+
+      throwIfAborted(signal);
+      const videoBlob = await webCodecsSession.finish();
+      throwIfAborted(signal);
+      const url = URL.createObjectURL(videoBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${baseName}_animated.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    } catch (wcErr: any) {
+      if (wcErr?.name === 'AbortError' || signal?.aborted) {
+        throw wcErr;
+      }
+      console.warn('[downloadAnimatedVideo] WebCodecs path failed, falling back to MediaRecorder:', wcErr);
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      pool.dispose();
+      extractor.dispose();
+    }
+  }
+
+  // 3. Legacy browser fallback: MediaRecorder + Canvas captureStream (with Worker Pool + Abort)
+  const fallbackPool = createExportWorkerPool(6, hasFrameEcho ? 1 : totalFrames);
   const offscreenCanvas = document.createElement('canvas');
   offscreenCanvas.width = width;
   offscreenCanvas.height = height;
   const offCtx = offscreenCanvas.getContext('2d');
   if (!offCtx) {
+    fallbackPool.dispose();
+    extractor.dispose();
     throw new Error('Failed to create offscreen 2D context for video export');
   }
 
-  let offscreenVid: HTMLVideoElement | null = null;
-  let vidExtractCanvas: HTMLCanvasElement | null = null;
-  let vidExtractCtx: CanvasRenderingContext2D | null = null;
-
-  if (sourceVideoUrl) {
-    offscreenVid = document.createElement('video');
-    offscreenVid.src = sourceVideoUrl;
-    offscreenVid.muted = true;
-    offscreenVid.playsInline = true;
-    offscreenVid.crossOrigin = 'anonymous';
-    offscreenVid.preload = 'auto';
-    await new Promise<void>((resolve) => {
-      if (!offscreenVid) return resolve();
-      const onReady = () => {
-        offscreenVid?.removeEventListener('loadeddata', onReady);
-        offscreenVid?.removeEventListener('error', onReady);
-        resolve();
-      };
-      if (offscreenVid.readyState >= 2) {
-        resolve();
-      } else {
-        offscreenVid.addEventListener('loadeddata', onReady);
-        offscreenVid.addEventListener('error', onReady);
-      }
-    });
-    vidExtractCanvas = document.createElement('canvas');
-    vidExtractCanvas.width = width;
-    vidExtractCanvas.height = height;
-    vidExtractCtx = vidExtractCanvas.getContext('2d', { willReadFrequently: true });
-  }
-
   let stream: MediaStream | null = null;
+  let recorder: MediaRecorder | null = null;
+  const onAbortRecorder = () => {
+    fallbackPool.dispose();
+    try {
+      if (recorder && recorder.state !== 'inactive') {
+        recorder.stop();
+      }
+    } catch {}
+  };
+  signal?.addEventListener('abort', onAbortRecorder, { once: true });
 
   try {
+    throwIfAborted(signal);
     const captureFn = (offscreenCanvas as any).captureStream;
     if (typeof MediaRecorder === 'undefined' || typeof captureFn !== 'function') {
-      throw new Error('MediaRecorder or canvas.captureStream is not supported in this environment');
+      throw new Error('WebCodecs and MediaRecorder are unavailable in this environment');
     }
 
     stream = offscreenCanvas.captureStream(targetFps);
     const videoTrack = stream.getVideoTracks()[0] as any;
-
-    const ext = format.toLowerCase();
     const candidateMimes =
       ext === 'webm'
         ? ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']
@@ -1401,7 +2055,7 @@ export async function downloadAnimatedVideo(
       }
     }
 
-    const recorder = new MediaRecorder(
+    recorder = new MediaRecorder(
       stream,
       selectedMime
         ? { mimeType: selectedMime, videoBitsPerSecond: 12_000_000 }
@@ -1416,71 +2070,39 @@ export async function downloadAnimatedVideo(
     };
 
     const stoppedPromise = new Promise<Blob>((resolve, reject) => {
-      recorder.onstop = () => {
-        const finalType = recorder.mimeType || selectedMime || 'video/webm';
+      recorder!.onstop = () => {
+        const finalType = recorder!.mimeType || selectedMime || 'video/webm';
         resolve(new Blob(chunks, { type: finalType }));
       };
-      recorder.onerror = (err) => reject(err);
+      recorder!.onerror = (err) => reject(err);
     });
-
-    const workBuffer = new Uint8ClampedArray(byteLen);
-    const frameImageData: any =
-      typeof ImageData !== 'undefined'
-        ? new ImageData(workBuffer, width, height)
-        : { width, height, data: workBuffer };
-
-    let cachedAdjustedBuffer: Uint8ClampedArray | null = null;
-    let lastAdjustmentsSig = '';
-
-    const cacheHooks: AdjustmentCacheHooks = {
-      getCachedAdjusted: (sig: string) =>
-        lastAdjustmentsSig === sig && cachedAdjustedBuffer ? cachedAdjustedBuffer : null,
-      setCachedAdjusted: (sig: string, buf: Uint8ClampedArray) => {
-        if (!cachedAdjustedBuffer || cachedAdjustedBuffer.length !== buf.length) {
-          cachedAdjustedBuffer = new Uint8ClampedArray(buf.length);
-        }
-        cachedAdjustedBuffer.set(buf);
-        lastAdjustmentsSig = sig;
-      }
-    };
+    stoppedPromise.catch(() => {});
 
     recorder.start();
 
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
+      throwIfAborted(signal);
       const frameStartWall = performance.now();
       const t = Math.min(duration, frameIdx * timelineStep);
-
-      let frameBasePixels = sourceImageData.data;
-      const isStaticSource = !(offscreenVid && vidExtractCtx);
-      if (offscreenVid && vidExtractCtx) {
-        const vidDur = offscreenVid.duration || duration || 1;
-        const targetVidTime =
-          storeState.videoPlaybackMode === 'looped'
-            ? t % vidDur
-            : t >= vidDur
-            ? Math.max(0, vidDur - 0.001)
-            : t;
-        await seekExportVideoToTime(offscreenVid, targetVidTime);
-        vidExtractCtx.clearRect(0, 0, width, height);
-        vidExtractCtx.drawImage(offscreenVid, 0, 0, width, height);
-        frameBasePixels = vidExtractCtx.getImageData(0, 0, width, height).data;
-      }
-
-      renderDeterministicAnimationFrame(
+      const basePixels = await extractor.getFrame(t, signal);
+      const buf = await processFrameIntoWorkerBuffer(
+        fallbackPool,
         storeState,
-        frameBasePixels,
+        basePixels,
         width,
         height,
         t,
         frameIdx,
-        workBuffer,
-        frameImageData,
         cacheHooks,
-        isStaticSource
+        extractor.isStatic,
+        hasFrameEcho,
+        signal
       );
+      throwIfAborted(signal);
 
+      const frameImg = new ImageData(new Uint8ClampedArray(buf), width, height);
       offCtx.clearRect(0, 0, width, height);
-      offCtx.putImageData(frameImageData, 0, 0);
+      offCtx.putImageData(frameImg, 0, 0);
 
       if (videoTrack && typeof videoTrack.requestFrame === 'function') {
         try {
@@ -1488,24 +2110,24 @@ export async function downloadAnimatedVideo(
         } catch {}
       }
 
-      if (onProgress) {
-        onProgress((frameIdx + 1) / totalFrames, frameIdx + 1, totalFrames);
-      }
+      emitProgress('encoding', frameIdx + 1, totalFrames, frameIdx + 1 === totalFrames);
 
       const elapsed = performance.now() - frameStartWall;
       const waitMs = Math.max(4, frameWallMs - elapsed);
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
 
+    throwIfAborted(signal);
     recorder.stop();
     const videoBlob = await stoppedPromise;
+    throwIfAborted(signal);
 
-    const rawName = customFilename || imageFileName || 'ditherforge_export';
-    const baseName = rawName.replace(/\.[^/.]+$/, '');
     const finalMime = (recorder.mimeType || selectedMime || '').toLowerCase();
     const actualExt =
       finalMime.includes('mp4') || finalMime.includes('avc1')
-        ? (ext === 'mov' ? 'mov' : 'mp4')
+        ? ext === 'mov'
+          ? 'mov'
+          : 'mp4'
         : 'webm';
     const url = URL.createObjectURL(videoBlob);
     const a = document.createElement('a');
@@ -1516,15 +2138,9 @@ export async function downloadAnimatedVideo(
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } finally {
-    if (offscreenVid) {
-      offscreenVid.pause();
-      offscreenVid.src = '';
-      offscreenVid.load();
-    }
-    if (vidExtractCanvas) {
-      vidExtractCanvas.width = 0;
-      vidExtractCanvas.height = 0;
-    }
+    signal?.removeEventListener('abort', onAbortRecorder);
+    fallbackPool.dispose();
+    extractor.dispose();
     if (stream) {
       const tracks = stream.getTracks();
       for (let i = 0; i < tracks.length; i++) {
@@ -1545,10 +2161,17 @@ export async function exportFrameSequenceZip(
   storeState: any,
   options: {
     scale?: number;
-    onProgress?: (progress: number, frameIndex: number, totalFrames: number) => void;
+    onProgress?: (
+      progress: number,
+      frameIndex: number,
+      totalFrames: number,
+      phase?: ExportProgressPhase
+    ) => void;
     customFilename?: string;
+    signal?: AbortSignal;
   } = {}
 ): Promise<Blob> {
+  throwIfAborted(options.signal);
   const JSZip = (await import('jszip')).default;
   const zip = new JSZip();
 
@@ -1660,8 +2283,10 @@ export async function exportFrameSequenceZip(
 
   try {
     const padLen = String(totalFrames).length > 4 ? String(totalFrames).length : 4;
+    const emitZipProgress = createThrottledProgress(options.onProgress);
 
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
+      throwIfAborted(options.signal);
       const t = Math.min(duration, frameIdx * timelineStep);
 
       let frameBasePixels = sourceImageData.data;
@@ -1705,7 +2330,10 @@ export async function exportFrameSequenceZip(
         outGridRef
       );
 
-      if (isAscii && outGridRef.grid) {
+      const exportAsciiAlgo = storeState.algorithmId?.startsWith('ascii-')
+        ? storeState.algorithmId
+        : (storeState.asciiSettings?.algorithmId || DEFAULT_ASCII_SETTINGS.algorithmId);
+      if (isAscii && outGridRef.grid && !usesCustomAsciiRasterizer(exportAsciiAlgo)) {
         renderAsciiVectorToCanvas(
           outGridRef.grid,
           storeState.asciiSettings || DEFAULT_ASCII_SETTINGS,
@@ -1735,11 +2363,10 @@ export async function exportFrameSequenceZip(
         zip.file(`frame_${frameNumberStr}.png`, blob);
       }
 
-      if (options.onProgress) {
-        options.onProgress((frameIdx + 1) / totalFrames, frameIdx + 1, totalFrames);
-      }
+      emitZipProgress('encoding', frameIdx + 1, totalFrames, frameIdx === totalFrames - 1);
     }
 
+    throwIfAborted(options.signal);
     const zipBlob = await zip.generateAsync({
       type: 'blob',
       compression: 'DEFLATE',
@@ -1770,8 +2397,14 @@ export async function downloadFrameSequenceZip(
   storeState: any,
   options: {
     scale?: number;
-    onProgress?: (progress: number, frameIndex: number, totalFrames: number) => void;
+    onProgress?: (
+      progress: number,
+      frameIndex: number,
+      totalFrames: number,
+      phase?: ExportProgressPhase
+    ) => void;
     customFilename?: string;
+    signal?: AbortSignal;
   } = {}
 ): Promise<void> {
   const blob = await exportFrameSequenceZip(storeState, options);

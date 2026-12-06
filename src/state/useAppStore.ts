@@ -1,8 +1,12 @@
 import { create } from 'zustand';
 // @ts-ignore
 import { ALGORITHM_REGISTRY } from '../dither-engine/algorithms.js';
+import { LEGACY_ALGORITHM_REGISTRY } from '../algorithms/legacy';
+import { GLYPHFORGE_ALGORITHM_REGISTRY } from '../algorithms/glyphforge';
+import { CUSTOM_ALGORITHM_REGISTRY } from '../algorithms/custom';
 // @ts-ignore
 import { BUILTIN_PALETTES, extractPaletteMedianCut, extractPaletteKMeans } from '../dither-engine/palettes.js';
+import { findAppPaletteById } from '../utils/customPalettes';
 // @ts-ignore
 import { AVAILABLE_EFFECT_TYPES } from '../dither-engine/effect-stack.js';
 import { ALL_EFFECTS, getAllEffects, getEffectDescriptor, resolveEffectId, BlendMode } from '../effects';
@@ -88,7 +92,11 @@ export const getInitialAlgoParams = (id: string): AlgoParams => {
   const norm = (id || '').replace(/_/g, '-');
   const snake = (id || '').replace(/-/g, '_');
   const specific = DEFAULT_ALGO_PARAMS_TABLE[id] || DEFAULT_ALGO_PARAMS_TABLE[norm] || DEFAULT_ALGO_PARAMS_TABLE[snake] || {};
-  const algo = ALGORITHM_REGISTRY.find((a: any) => a.id === id || a.id === norm);
+  const algo =
+    ALGORITHM_REGISTRY.find((a: any) => a.id === id || a.id === norm) ||
+    CUSTOM_ALGORITHM_REGISTRY.find((a: any) => a.id === id || a.id === norm) ||
+    GLYPHFORGE_ALGORITHM_REGISTRY.find((a: any) => a.id === id || a.id === norm) ||
+    LEGACY_ALGORITHM_REGISTRY.find((a: any) => a.id === id || a.id === norm);
   const cat = algo?.category || '';
   const isDiff = cat === 'error_diffusion' || cat === 'glitch_effects';
   const customDefaults: Record<string, any> = {};
@@ -209,7 +217,11 @@ export const getDynamicStyleAnimatableProps = (
     return ASCII_STYLE_ANIMATABLE_PROPS;
   }
   const norm = (algorithmId || '').replace(/_/g, '-');
-  const algo = ALGORITHM_REGISTRY.find((a: any) => a.id === algorithmId || a.id === norm);
+  const algo =
+    ALGORITHM_REGISTRY.find((a: any) => a.id === algorithmId || a.id === norm) ||
+    CUSTOM_ALGORITHM_REGISTRY.find((a: any) => a.id === algorithmId || a.id === norm) ||
+    GLYPHFORGE_ALGORITHM_REGISTRY.find((a: any) => a.id === algorithmId || a.id === norm) ||
+    LEGACY_ALGORITHM_REGISTRY.find((a: any) => a.id === algorithmId || a.id === norm);
   if (!algo || norm === 'none') {
     return [
       { id: 'noiseAmount', label: 'Noise Amount', min: 0, max: 1, step: 0.05, defaultFrom: 0.0, defaultTo: 0.6 }
@@ -422,6 +434,9 @@ interface AppState {
   paletteFlipped: boolean;
   invertPalette: () => void;
   flipPalette: () => void;
+  colorMatching: 'accurate' | 'fast';
+  setColorMatching: (mode: 'accurate' | 'fast') => void;
+  setWorkingPalette: (colors: number[][]) => void;
 
   effects: EffectItem[];
   addEffectInstance: (effectType: string) => void;
@@ -1047,7 +1062,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setActivePaletteId: (id: string) => {
     const state = get();
-    const pal = BUILTIN_PALETTES.find((p: any) => p.id === id) || state.savedPalettes.find((p) => p.id === id);
+    const pal = findAppPaletteById(id, state.savedPalettes);
     if (!pal) return;
     const colors = pal.colors.map((c: number[]) => [...c]);
     set({
@@ -1140,9 +1155,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     paletteDepth: Math.max(2, Math.min(Math.min(32, state.workingPalette.length), n))
   })),
   resetToBuiltin: () => set((state) => {
-    const pal = BUILTIN_PALETTES.find((p: any) => p.id === state.activePaletteId) || BUILTIN_PALETTES[0];
+    const pal = findAppPaletteById(state.activePaletteId, state.savedPalettes) || BUILTIN_PALETTES[0];
     const colors = pal ? pal.colors.map((c: number[]) => [...c]) : [[0, 0, 0, 255], [255, 255, 255, 255]];
     return { workingPalette: colors, paletteDepth: colors.length, paletteInverted: false, paletteFlipped: false };
+  }),
+  colorMatching: 'accurate',
+  setColorMatching: (colorMatching) => set({ colorMatching }),
+  setWorkingPalette: (colors) => set((state) => {
+    const normalized = Array.isArray(colors) && colors.length >= 2
+      ? colors.slice(0, 32).map((c) => [c[0] ?? 0, c[1] ?? 0, c[2] ?? 0, c[3] ?? 255])
+      : state.workingPalette;
+    return {
+      workingPalette: normalized,
+      paletteDepth: Math.max(2, Math.min(32, normalized.length)),
+      previewPaletteId: null
+    };
   }),
 
   effects: buildInitialEffects(),

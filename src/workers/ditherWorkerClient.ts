@@ -2,6 +2,9 @@ import type { WorkerDitherRequest, WorkerDitherResponse } from './dither.worker'
 import { EngineBridge } from '../services/EngineBridge';
 import { applyDitherAlgorithm } from '../dither-engine/algorithms.js';
 import { isLegacyAlgorithm, applyLegacyAlgorithm } from '../algorithms/legacy';
+import { isGlyphForgeAlgorithm, applyGlyphForgeAlgorithm } from '../algorithms/glyphforge';
+import { isCustomAlgorithm, applyCustomAlgorithm } from '../algorithms/custom';
+import { scaleAlgoParamsForPreview, scaleEffectsForPreview } from '../utils/previewScale';
 import { applyTweaksFast } from '../utils/fastTweaks';
 import { applyEffectPipeline } from '../effects';
 import { applyTemporalNoise } from '../dither-engine/temporal.js';
@@ -274,12 +277,29 @@ export class DitherWorkerClient {
   }
 
   public async execute(
-    request: Omit<WorkerDitherRequest, 'requestId'>,
+    rawRequest: Omit<WorkerDitherRequest, 'requestId'>,
     timeoutMs?: number
   ): Promise<WorkerDitherResponse> {
     const requestId = this.nextRequestId++;
-    const settings = (request as any).settings || request;
-    const algorithmId = settings.algorithmId || (request as any).algorithmId;
+    const rawSettings = (rawRequest as any).settings || rawRequest;
+    const algorithmId = rawSettings.algorithmId || (rawRequest as any).algorithmId;
+
+    const previewScale =
+      typeof rawRequest.previewScale === 'number' &&
+      rawRequest.previewScale > 0 &&
+      rawRequest.previewScale < 0.999
+        ? rawRequest.previewScale
+        : 1;
+    const request =
+      previewScale < 0.999 && !rawRequest.isExport
+        ? {
+            ...rawRequest,
+            params: rawRequest.skipDither
+              ? rawRequest.params
+              : scaleAlgoParamsForPreview(algorithmId, rawRequest.params, previewScale),
+            effects: scaleEffectsForPreview(rawRequest.effects, previewScale)
+          }
+        : rawRequest;
 
     const isDedicatedAscii = request.renderMode === 'ascii';
 
@@ -559,12 +579,41 @@ export class DitherWorkerClient {
           scale: params?.scale ?? 1.0,
           noise: effNoise,
           noiseAmount: effNoise,
-          randomVal: effNoise,
-          errorStrength: params?.errorStrength ?? params?.diffusionStrength ?? 1.0,
-          strength: params?.strength ?? params?.diffusionStrength ?? 1.0
+          randomVal: effNoise
         };
 
-        if (isLegacyAlgorithm(algorithmId)) {
+        if (isGlyphForgeAlgorithm(algorithmId)) {
+          const gfOut = applyGlyphForgeAlgorithm(
+            width,
+            height,
+            workingData,
+            palette,
+            algorithmId,
+            {
+              threshold: params?.threshold ?? 0.5,
+              scale: mappedControls.scale,
+              noiseAmount: effNoise,
+              temporalSeed: temporal?.frameIndex ?? params?.temporalSeed ?? 0,
+              ...mappedControls
+            }
+          );
+          workingData.set(gfOut);
+        } else if (isCustomAlgorithm(algorithmId)) {
+          const saOut = applyCustomAlgorithm(
+            width,
+            height,
+            workingData,
+            palette,
+            algorithmId,
+            {
+              threshold: params?.threshold ?? 0.5,
+              scale: mappedControls.scale,
+              noiseAmount: effNoise,
+              ...mappedControls
+            }
+          );
+          workingData.set(saOut);
+        } else if (isLegacyAlgorithm(algorithmId)) {
           const legacyOut = applyLegacyAlgorithm(
             width,
             height,

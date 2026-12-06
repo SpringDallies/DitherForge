@@ -4,11 +4,12 @@ pub mod algorithms;
 pub mod effects;
 pub mod engine;
 pub mod ffmpeg;
+pub mod glyphforge_effects;
 pub mod palette;
 
 use algorithms::{apply_algorithm_raw_params, RawAlgorithmParams};
 use effects::{apply_effect_stack_raw, PostEffect};
-use image::{ImageReader, RgbaImage};
+use image::ImageReader;
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 
@@ -159,7 +160,7 @@ pub struct BinaryProcessHeader {
     pub swirl: Option<f32>,
     #[serde(default, alias = "cellSize")]
     pub cell_size: Option<f32>,
-    #[serde(default, alias = "edgeSensitivity")]
+    #[serde(default, alias = "edgeSensitivity", alias = "edgeStrength")]
     pub edge_sensitivity: Option<f32>,
     #[serde(default, alias = "checkersSize")]
     pub checkers_size: Option<f32>,
@@ -203,6 +204,34 @@ pub struct BinaryProcessHeader {
     pub orb_offset: Option<f32>,
     #[serde(default, alias = "orbVertical")]
     pub orb_vertical: Option<bool>,
+    #[serde(default, alias = "screenStrength")]
+    pub screen_strength: Option<f32>,
+    #[serde(default, alias = "chromaMode")]
+    pub chroma_mode: Option<String>,
+    #[serde(default, alias = "shapeShifterConfig")]
+    pub shape_shifter_config: Option<serde_json::Value>,
+    #[serde(default, alias = "carveDepth")]
+    pub carve_depth: Option<f32>,
+    #[serde(default, alias = "woodGrain")]
+    pub wood_grain: Option<f32>,
+    #[serde(default, alias = "roughness")]
+    pub roughness: Option<f32>,
+    #[serde(default, alias = "contourFreq")]
+    pub contour_freq: Option<f32>,
+    #[serde(default, alias = "lineWeight")]
+    pub line_weight: Option<f32>,
+    #[serde(default, alias = "organicDrift")]
+    pub organic_drift: Option<f32>,
+    #[serde(default, alias = "hatchDensity")]
+    pub hatch_density: Option<f32>,
+    #[serde(default, alias = "wobble")]
+    pub wobble: Option<f32>,
+    #[serde(default, alias = "strokeWidth")]
+    pub stroke_width: Option<f32>,
+    #[serde(default, alias = "innerFill")]
+    pub inner_fill: Option<f32>,
+    #[serde(default, alias = "engraveContrast")]
+    pub engrave_contrast: Option<f32>,
     #[serde(default, alias = "effectStack")]
     pub effect_stack: Vec<PostEffect>,
 }
@@ -560,6 +589,20 @@ pub fn execute_binary_frame(header: &BinaryProcessHeader, pixel_data: &[u8]) -> 
         bands: header.bands,
         stripe_spacing: header.stripe_spacing,
         cell_radius: header.cell_radius,
+        screen_strength: header.screen_strength,
+        chroma_mode: header.chroma_mode.clone(),
+        shape_shifter_config: header.shape_shifter_config.clone(),
+        carve_depth: header.carve_depth,
+        wood_grain: header.wood_grain,
+        roughness: header.roughness,
+        contour_freq: header.contour_freq,
+        line_weight: header.line_weight,
+        organic_drift: header.organic_drift,
+        hatch_density: header.hatch_density,
+        wobble: header.wobble,
+        stroke_width: header.stroke_width,
+        inner_fill: header.inner_fill,
+        engrave_contrast: header.engrave_contrast,
         ..Default::default()
     };
 
@@ -581,12 +624,17 @@ pub fn execute_binary_frame(header: &BinaryProcessHeader, pixel_data: &[u8]) -> 
     let lum_threshold = header.luminance_threshold.unwrap_or_else(|| {
         header.threshold.map(|t| if t <= 1.0 { (t * 100.0).round() } else { t }).unwrap_or(50.0)
     });
+    let is_self_handled = algo_norm.starts_with("gf_")
+        || algo_norm == "shape_shifter"
+        || algo_norm.starts_with("medieval_");
     let has_lum_shift = algo_norm != "none"
         && algo_norm != "threshold"
         && algo_norm != "fixed_threshold"
+        && !is_self_handled
         && (lum_threshold - 50.0).abs() > 0.001;
     let has_pre_noise = algo_norm != "none"
         && algo_norm != "static_snow"
+        && !is_self_handled
         && noise_amt > 0.001;
     if algo_norm == "none" {
         let mut out_bytes = pixel_data.to_vec();
@@ -611,10 +659,11 @@ pub fn execute_binary_frame(header: &BinaryProcessHeader, pixel_data: &[u8]) -> 
     }
 
     // Single in-place working buffer (eliminates double heap allocation when both tweaks and jitter are active)
-    let mut working_buf: Option<Vec<u8>> = None;
+    let working_buf: Option<Vec<u8>>;
 
     let temporal_seed = header.temporal_seed.unwrap_or(0);
     let needs_jitter = temporal_seed > 0
+        && !is_self_handled
         && header.temporal_pattern.as_deref().unwrap_or("none") == "none"
         && header.noise_amount.unwrap_or(0.0) <= 0.001;
 

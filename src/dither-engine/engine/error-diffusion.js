@@ -1,6 +1,19 @@
 // Category: Error Diffusion (15 Algorithms)
 import { FastPaletteLUT, getLuminance } from './palette.js';
 
+// Preallocated reusable scratch buffers (module/worker-scoped, zero GC churn in video export loops)
+let _edRingScratch = new Float32Array(0);
+function acquireErrorRing(neededLen) {
+  if (_edRingScratch.length < neededLen) {
+    _edRingScratch = new Float32Array(neededLen);
+  }
+  const view = _edRingScratch.subarray(0, neededLen);
+  view.fill(0);
+  return view;
+}
+
+const _hilbertCache = new Map();
+
 // Generalized ring-buffer kernel error diffusion runner
 function runKernelDiffusion(width, height, data, lut, kernel, divisor, serpentine, errorMult = 1.0) {
   const out = new Uint8ClampedArray(data.length);
@@ -9,7 +22,7 @@ function runKernelDiffusion(width, height, data, lut, kernel, divisor, serpentin
   const ringRows = maxDy + 1;
 
   if (lut.isTonalRamp) {
-    const errRing = new Float32Array(ringRows * width);
+    const errRing = acquireErrorRing(ringRows * width);
     const N = lut.paletteSize;
 
     for (let y = 0; y < height; y++) {
@@ -53,7 +66,7 @@ function runKernelDiffusion(width, height, data, lut, kernel, divisor, serpentin
     }
   } else {
     // Multi-hue clamped error diffusion
-    const errRing = new Float32Array(ringRows * width * 3);
+    const errRing = acquireErrorRing(ringRows * width * 3);
     const maxErr = 128;
 
     for (let y = 0; y < height; y++) {
@@ -98,30 +111,38 @@ function runKernelDiffusion(width, height, data, lut, kernel, divisor, serpentin
   return out;
 }
 
+function resolveDiffusionStrength(controls, extraKey = null) {
+  const base = controls.diffusionStrength !== undefined ? Number(controls.diffusionStrength) : 1.0;
+  if (extraKey === 'errorReduction' && controls.errorReduction !== undefined) {
+    return Number(controls.errorReduction) * base;
+  }
+  if (extraKey === 'strength' && controls.strength !== undefined) {
+    return (Number(controls.strength) / 100) * base;
+  }
+  if (controls.errorStrength !== undefined) {
+    return (Number(controls.errorStrength) / 100) * base;
+  }
+  return base;
+}
+
 export function ditherFloydSteinberg(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const kernel = [[1, 0, 7], [-1, 1, 3], [0, 1, 5], [1, 1, 1]];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 16, !!controls.serpentine, strength);
 }
 
 export function ditherAtkinson(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const kernel = [[1, 0, 1], [2, 0, 1], [-1, 1, 1], [0, 1, 1], [1, 1, 1], [0, 2, 1]];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : (controls.errorReduction !== undefined ? Number(controls.errorReduction) : 1.0));
+  const strength = resolveDiffusionStrength(controls, 'errorReduction');
   return runKernelDiffusion(w, h, data, lut, kernel, 8, !!controls.serpentine, 0.75 * strength);
 }
 
 export function ditherBurkes(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const kernel = [[1, 0, 8], [2, 0, 4], [-2, 1, 2], [-1, 1, 4], [0, 1, 8], [1, 1, 4], [2, 1, 2]];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 32, controls.serpentine !== false, strength);
 }
 
@@ -132,9 +153,7 @@ export function ditherSierra(w, h, data, palette, controls = {}) {
     [-2, 1, 2], [-1, 1, 4], [0, 1, 5], [1, 1, 4], [2, 1, 2],
     [-1, 2, 2], [0, 2, 3], [1, 2, 2]
   ];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 32, controls.serpentine !== false, strength);
 }
 
@@ -144,18 +163,14 @@ export function ditherTwoRowSierra(w, h, data, palette, controls = {}) {
     [1, 0, 4], [2, 0, 3],
     [-2, 1, 1], [-1, 1, 2], [0, 1, 3], [1, 1, 2], [2, 1, 1]
   ];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 16, controls.serpentine !== false, strength);
 }
 
 export function ditherSierraLite(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const kernel = [[1, 0, 2], [-1, 1, 1], [0, 1, 1]];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 4, controls.serpentine !== false, strength);
 }
 
@@ -166,9 +181,7 @@ export function ditherStucki(w, h, data, palette, controls = {}) {
     [-2, 1, 2], [-1, 1, 4], [0, 1, 8], [1, 1, 4], [2, 1, 2],
     [-2, 2, 1], [-1, 2, 2], [0, 2, 4], [1, 2, 2], [2, 2, 1]
   ];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 42, controls.serpentine !== false, strength);
 }
 
@@ -179,9 +192,7 @@ export function ditherJarvisJudiceNinke(w, h, data, palette, controls = {}) {
     [-2, 1, 3], [-1, 1, 5], [0, 1, 7], [1, 1, 5], [2, 1, 3],
     [-2, 2, 1], [-1, 2, 3], [0, 2, 5], [1, 2, 3], [2, 2, 1]
   ];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 48, controls.serpentine !== false, strength);
 }
 
@@ -193,18 +204,14 @@ export function ditherStevensonArce(w, h, data, palette, controls = {}) {
     [-2, 2, 12], [0, 2, 26], [2, 2, 12],
     [-3, 3, 5], [-1, 3, 12], [1, 3, 12], [3, 3, 5]
   ];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 200, controls.serpentine !== false, strength);
 }
 
 export function ditherFan(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const kernel = [[1, 0, 7], [-1, 1, 1], [0, 1, 3]];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 16, controls.serpentine !== false, strength);
 }
 
@@ -214,9 +221,7 @@ export function ditherShiauFan(w, h, data, palette, controls = {}) {
     [1, 0, 7],
     [-2, 1, 1], [-1, 1, 3], [0, 1, 5]
   ];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 16, controls.serpentine !== false, strength);
 }
 
@@ -226,9 +231,7 @@ export function ditherShiauFan2(w, h, data, palette, controls = {}) {
     [1, 0, 4],
     [-1, 1, 1], [0, 1, 3]
   ];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 8, controls.serpentine !== false, strength);
 }
 
@@ -238,9 +241,7 @@ export function ditherFalseFloydSteinberg(w, h, data, palette, controls = {}) {
     [1, 0, 3],
     [0, 1, 3], [1, 1, 2]
   ];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 8, controls.serpentine !== false, strength);
 }
 
@@ -251,27 +252,21 @@ export function ditherMinimizedAvgError(w, h, data, palette, controls = {}) {
     [-1, 1, 1], [0, 1, 3], [1, 1, 2],
     [0, 2, 1]
   ];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 16, controls.serpentine !== false, strength);
 }
 
 export function ditherDynamicSerpentine(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const kernel = [[1, 0, 7], [-1, 1, 3], [0, 1, 5], [1, 1, 1]];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 16, true, strength);
 }
 
 export function ditherArtifactModulation(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const kernel = [[1, 0, 1], [0, 1, 1], [1, 1, 1]];
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   return runKernelDiffusion(w, h, data, lut, kernel, 3, !!controls.serpentine, strength);
 }
 
@@ -301,12 +296,10 @@ export function ditherOstromukhov(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const out = new Uint8ClampedArray(data.length);
   const serpentine = controls.serpentine !== false;
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
 
   if (lut.isTonalRamp) {
-    const errRing = new Float32Array(2 * w);
+    const errRing = acquireErrorRing(2 * w);
 
     for (let y = 0; y < h; y++) {
       const reverse = serpentine && ((y & 1) === 1);
@@ -346,7 +339,7 @@ export function ditherOstromukhov(w, h, data, palette, controls = {}) {
       for (let i = 0; i < w; i++) errRing[curRow + i] = 0;
     }
   } else {
-    const errRing = new Float32Array(2 * w * 3);
+    const errRing = acquireErrorRing(2 * w * 3);
     const maxErr = 128;
 
     for (let y = 0; y < h; y++) {
@@ -403,12 +396,10 @@ export function ditherCrackedDiffuse(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const out = new Uint8ClampedArray(data.length);
   const cracked = controls.cracked !== undefined ? Number(controls.cracked) : 100;
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
 
   if (lut.isTonalRamp) {
-    const errRing = new Float32Array(2 * w);
+    const errRing = acquireErrorRing(2 * w);
 
     for (let y = 0; y < h; y++) {
       const curRow = (y & 1) * w;
@@ -441,7 +432,7 @@ export function ditherCrackedDiffuse(w, h, data, palette, controls = {}) {
       for (let i = 0; i < w; i++) errRing[curRow + i] = 0;
     }
   } else {
-    const errRing = new Float32Array(2 * w * 3);
+    const errRing = acquireErrorRing(2 * w * 3);
     const maxErr = 128;
 
     for (let y = 0; y < h; y++) {
@@ -488,9 +479,7 @@ export function ditherCrackedDiffuse(w, h, data, palette, controls = {}) {
 export function ditherGaussian(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const spread = controls.distributionSpread !== undefined ? Number(controls.distributionSpread) : 1;
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   const sigma = Math.max(0.5, spread * 0.5);
   const kernel = [];
   let sum = 0;
@@ -505,8 +494,12 @@ export function ditherGaussian(w, h, data, palette, controls = {}) {
   return runKernelDiffusion(w, h, data, lut, kernel, sum, true, strength);
 }
 
-// 2D Hilbert space-filling curve generator covering [0, w) x [0, h)
+// 2D Hilbert space-filling curve generator covering [0, w) x [0, h), cached by dimensions
 function generateHilbertCurve(w, h) {
+  const cacheKey = `${w}x${h}`;
+  const hit = _hilbertCache.get(cacheKey);
+  if (hit) return hit;
+
   const maxDim = Math.max(w, h);
   let n = 1;
   while (n < maxDim) n <<= 1;
@@ -542,6 +535,10 @@ function generateHilbertCurve(w, h) {
       if (count === total) break;
     }
   }
+  if (_hilbertCache.size >= 4) {
+    _hilbertCache.delete(_hilbertCache.keys().next().value);
+  }
+  _hilbertCache.set(cacheKey, coords);
   return coords;
 }
 
@@ -549,9 +546,7 @@ function generateHilbertCurve(w, h) {
 export function ditherFractalDiffuse(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const out = new Uint8ClampedArray(data.length);
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls, 'strength');
 
   const coords = generateHilbertCurve(w, h);
   const total = w * h;
@@ -644,14 +639,12 @@ export function ditherVortexDiffusion(w, h, data, palette, controls = {}) {
   const out = new Uint8ClampedArray(data.length);
   const twist = controls.twistStrength !== undefined ? Number(controls.twistStrength) / 100 : 0;
   const freq = controls.spiralFrequency !== undefined ? Number(controls.spiralFrequency) : 5;
-  const strength = controls.diffusionStrength !== undefined
-    ? Number(controls.diffusionStrength)
-    : (controls.errorStrength !== undefined ? Number(controls.errorStrength) / 100 : 1.0);
+  const strength = resolveDiffusionStrength(controls);
   const cx = w / 2, cy = h / 2;
   const maxErr = 128;
 
   if (lut.isTonalRamp) {
-    const errRing = new Float32Array(2 * w);
+    const errRing = acquireErrorRing(2 * w);
 
     for (let y = 0; y < h; y++) {
       const curRow = (y & 1) * w;
@@ -691,7 +684,7 @@ export function ditherVortexDiffusion(w, h, data, palette, controls = {}) {
       for (let i = 0; i < w; i++) errRing[curRow + i] = 0;
     }
   } else {
-    const errRing = new Float32Array(2 * w * 3);
+    const errRing = acquireErrorRing(2 * w * 3);
 
     for (let y = 0; y < h; y++) {
       const curRow = (y & 1) * w * 3;

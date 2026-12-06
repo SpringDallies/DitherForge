@@ -1,5 +1,11 @@
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
+import { areAnimationsEnabled } from '../dialogs/SettingsDialog';
+
+// Module-level tooltip warm state: skip delay & animation on subsequent adjacent hovers
+let activeTooltipCount = 0;
+let lastTooltipClosedAt = 0;
+const TOOLTIP_WARM_WINDOW_MS = 400;
 
 export interface TooltipProps {
   text: string;
@@ -19,11 +25,13 @@ export const Tooltip: React.FC<TooltipProps> = ({
   style
 }) => {
   const [isVisible, setIsVisible] = useState(false);
+  const [isInstant, setIsInstant] = useState(false);
   const [currentSide, setCurrentSide] = useState<'top' | 'bottom' | 'left' | 'right'>(side);
 
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const containerRef = useRef<HTMLSpanElement | null>(null);
   const panelRef = useRef<HTMLSpanElement | null>(null);
+  const isPointerDownRef = useRef(false);
 
   const clearTimer = () => {
     if (timerRef.current) {
@@ -33,22 +41,62 @@ export const Tooltip: React.FC<TooltipProps> = ({
   };
 
   const handleMouseEnter = () => {
-    if (!text) return;
+    if (!text || isPointerDownRef.current) return;
     clearTimer();
-    timerRef.current = setTimeout(() => {
+    const animDisabled = !areAnimationsEnabled();
+    const isWarm = activeTooltipCount > 0 || (Date.now() - lastTooltipClosedAt) < TOOLTIP_WARM_WINDOW_MS;
+    if (isWarm || delay <= 0) {
+      setIsInstant(isWarm || animDisabled);
       setIsVisible(true);
+      return;
+    }
+    setIsInstant(animDisabled);
+    timerRef.current = setTimeout(() => {
+      if (!isPointerDownRef.current) {
+        setIsVisible(true);
+      }
     }, delay);
   };
 
+  const handlePointerDown = () => {
+    isPointerDownRef.current = true;
+    clearTimer();
+    setIsVisible(false);
+  };
+
   const handleMouseLeave = () => {
+    isPointerDownRef.current = false;
     clearTimer();
     setIsVisible(false);
   };
 
   const handleClick = () => {
+    isPointerDownRef.current = false;
     clearTimer();
     setIsVisible(false);
   };
+
+  useEffect(() => {
+    const clearPointerDown = () => {
+      isPointerDownRef.current = false;
+    };
+    window.addEventListener('pointerup', clearPointerDown, true);
+    window.addEventListener('pointercancel', clearPointerDown, true);
+    return () => {
+      window.removeEventListener('pointerup', clearPointerDown, true);
+      window.removeEventListener('pointercancel', clearPointerDown, true);
+    };
+  }, []);
+
+  // Track warm window across all tooltip instances
+  useEffect(() => {
+    if (!isVisible) return;
+    activeTooltipCount += 1;
+    return () => {
+      activeTooltipCount = Math.max(0, activeTooltipCount - 1);
+      lastTooltipClosedAt = Date.now();
+    };
+  }, [isVisible]);
 
   // Synchronous positioning and edge clamping before browser paint
   useLayoutEffect(() => {
@@ -102,7 +150,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
     panelRef.current.style.top = `${Math.round(clampedTop)}px`;
     panelRef.current.style.left = `${Math.round(clampedLeft)}px`;
     panelRef.current.style.visibility = 'visible';
-    panelRef.current.style.opacity = '1';
+    panelRef.current.setAttribute('data-positioned', 'true');
   }, [isVisible, text, side]);
 
   // Support automated testing query param ?tooltip=
@@ -143,6 +191,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
       className={`themed-tooltip-wrapper ${className}`}
       style={style}
       onMouseEnter={handleMouseEnter}
+      onPointerDown={handlePointerDown}
       onMouseLeave={handleMouseLeave}
       onClick={handleClick}
     >
@@ -151,11 +200,10 @@ export const Tooltip: React.FC<TooltipProps> = ({
         <span
           ref={panelRef}
           className={`themed-tooltip-panel side-${currentSide}`}
+          data-instant={isInstant ? 'true' : undefined}
           style={{
             position: 'fixed',
             visibility: 'hidden',
-            opacity: 0,
-            transform: 'none',
             margin: 0,
             zIndex: 99999
           }}

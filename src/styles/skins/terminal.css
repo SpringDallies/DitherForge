@@ -268,8 +268,13 @@
 /* --------------------------------------------------------------------------
    0. Zero Icons Policy & Monospace Text Replacements
    -------------------------------------------------------------------------- */
-:root[data-ui-skin="terminal"] svg {
+:root[data-ui-skin="terminal"] svg:not(.ss-svg) {
   display: none !important;
+}
+
+:root[data-ui-skin="terminal"] svg.ss-svg {
+  display: block !important;
+  flex-shrink: 0;
 }
 
 :root[data-ui-skin="terminal"] .inline-stepper-cluster,
@@ -1010,6 +1015,10 @@
   order: 4;
 }
 
+:root[data-ui-skin="terminal"] [data-df-section="styles"] .section-card > .ss-root {
+  order: 5;
+}
+
 :root[data-ui-skin="terminal"] .ascii-controls-container {
   display: flex;
   flex-direction: column;
@@ -1381,6 +1390,57 @@
   color: var(--tm-text) !important;
 }
 
+:root[data-ui-skin="terminal"] .color-control-block,
+:root[data-ui-skin="terminal"] .slider-control-block:has(> .effect-color-input-row) {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 6px !important;
+  margin-bottom: 0 !important;
+  contain: none !important;
+  position: relative;
+}
+
+:root[data-ui-skin="terminal"] .color-control-block > .slider-label-above,
+:root[data-ui-skin="terminal"] .slider-control-block:has(> .effect-color-input-row) > .slider-label-above {
+  grid-column: 1 / -1 !important;
+  width: 100% !important;
+  height: auto !important;
+  line-height: 1.25 !important;
+  font-size: 12.5px !important;
+  color: var(--tm-text) !important;
+  white-space: normal !important;
+}
+
+:root[data-ui-skin="terminal"] .effects-search-input {
+  height: 32px !important;
+  border-radius: 5px !important;
+  border: 1px solid var(--tm-border-strong) !important;
+  background: var(--tm-control) !important;
+  color: var(--tm-text) !important;
+  font-family: var(--font-mono) !important;
+  font-size: 12.5px !important;
+  padding-left: 10px !important;
+  padding-right: 30px !important;
+}
+
+:root[data-ui-skin="terminal"] .effects-search-input:focus {
+  border-color: var(--tm-border-hover) !important;
+}
+
+:root[data-ui-skin="terminal"] .effects-search-icon {
+  display: none !important;
+}
+
+:root[data-ui-skin="terminal"] .effects-search-clear {
+  color: var(--tm-text-muted) !important;
+}
+
+:root[data-ui-skin="terminal"] .effects-search-clear:hover {
+  background-color: var(--tm-control-hover) !important;
+  color: var(--tm-text-bright) !important;
+}
+
 :root[data-ui-skin="terminal"] .slider-track-input-row > .control-num-input,
 :root[data-ui-skin="terminal"] .control-num-input {
   grid-column: 2 !important;
@@ -1716,6 +1776,7 @@
   overflow: hidden !important;
   margin: 0 !important;
   padding: 0 !important;
+  touch-action: none;
 }
 
 :root[data-ui-skin="terminal"] .replica-depth-slider::-webkit-slider-runnable-track {
@@ -1991,6 +2052,10 @@
 
 :root[data-ui-skin="terminal"] .effects-category-header:hover .effects-category-title {
   color: var(--tm-text-bright) !important;
+}
+
+:root[data-ui-skin="terminal"] .effects-category-chevron {
+  color: var(--tm-text-muted) !important;
 }
 
 :root[data-ui-skin="terminal"] .effects-category-badge {
@@ -3149,7 +3214,12 @@
 
 :root[data-ui-skin="terminal"]:not([data-animations="false"]) .control-slider,
 :root[data-ui-skin="terminal"]:not([data-animations="false"]) .replica-depth-slider {
-  transition: box-shadow 180ms ease-in-out !important;
+  transition: box-shadow 140ms var(--ease-out), --slider-fill 140ms var(--ease-out) !important;
+}
+
+:root[data-ui-skin="terminal"] .control-slider:active,
+:root[data-ui-skin="terminal"] .replica-depth-slider:active {
+  transition: none !important;
 }
 
 :root[data-ui-skin="terminal"] .control-slider:hover,
@@ -3206,15 +3276,15 @@
   .card-action-icon-btn
 ) {
   transition:
-    color 180ms ease-in-out,
-    background-color 180ms ease-in-out,
-    border-color 180ms ease-in-out !important;
+    color 140ms var(--ease-out),
+    background-color 140ms var(--ease-out),
+    border-color 140ms var(--ease-out) !important;
 }
 
 :root[data-ui-skin="terminal"]:not([data-animations="false"]) .replica-hsl-slider::-webkit-slider-thumb {
   transition:
-    background-color 180ms ease-in-out,
-    border-color 180ms ease-in-out !important;
+    background-color 140ms var(--ease-out),
+    border-color 140ms var(--ease-out) !important;
 }
 
 /* --------------------------------------------------------------------------
@@ -3237,6 +3307,12 @@
   font-family: var(--font-sans);
   overflow: visible;
   user-select: none;
+  transform-origin: center;
+  animation: modalDialogIn 150ms var(--ease-out);
+}
+
+:root[data-ui-skin="terminal"][data-animations="false"] .export-exe-window {
+  animation: none;
 }
 
 :root[data-ui-skin="terminal"] .export-exe-bg-wrap {
@@ -3370,6 +3446,7 @@
   background: color-mix(in srgb, var(--tm-control) 55%, transparent);
   color: var(--tm-text-bright);
   font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
   outline: none;
   box-sizing: border-box;
@@ -3412,6 +3489,7 @@
   background: transparent;
   color: var(--tm-text-bright);
   font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
   font-weight: 400;
   line-height: 1.2;
@@ -3441,6 +3519,7 @@
   background: transparent;
   color: var(--tm-text-bright);
   font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
   font-weight: 400;
   line-height: 1.2;
@@ -3615,6 +3694,7 @@
 
 :root[data-ui-skin="terminal"] .settings-exe-section-title {
   font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
   font-weight: 400;
   color: var(--tm-text-muted);
@@ -3730,6 +3810,7 @@
 
 :root[data-ui-skin="terminal"] .settings-exe-slider-val {
   font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
   color: var(--tm-text-bright);
   min-width: 42px;
@@ -3828,7 +3909,12 @@
 
 :root[data-ui-skin="terminal"]:not([data-animations="false"]):not([data-slider-holder="false"]) .control-slider::-webkit-slider-thumb,
 :root[data-ui-skin="terminal"]:not([data-animations="false"]):not([data-slider-holder="false"]) .replica-depth-slider::-webkit-slider-thumb {
-  transition: background-color 140ms ease;
+  transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out);
+}
+
+:root[data-ui-skin="terminal"]:not([data-slider-holder="false"]) .control-slider:active::-webkit-slider-thumb,
+:root[data-ui-skin="terminal"]:not([data-slider-holder="false"]) .replica-depth-slider:active::-webkit-slider-thumb {
+  transition: none !important;
 }
 
 :root[data-ui-skin="terminal"]:not([data-slider-holder="false"]) .control-slider,
@@ -4033,3 +4119,429 @@
   cursor: nwse-resize;
   z-index: 6;
 }
+
+/* ==========================================================================
+   Terminal Skin Overrides for ShapeShifter & ColourForge Studio
+   ========================================================================== */
+:root[data-ui-skin="terminal"] .df-seg-bar {
+  border-radius: 5px;
+  border: 1px solid var(--tm-border-strong);
+  background-color: var(--tm-control);
+}
+
+:root[data-ui-skin="terminal"] .df-seg-btn {
+  height: 28px;
+  border-right-color: var(--tm-border-strong);
+  color: var(--tm-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+:root[data-ui-skin="terminal"] .df-seg-btn:hover:not(:disabled) {
+  background-color: var(--tm-hover);
+  color: var(--tm-text);
+}
+
+:root[data-ui-skin="terminal"] .df-seg-btn.active,
+:root[data-ui-skin="terminal"] .df-seg-btn.active:hover:not(:disabled) {
+  background-color: var(--tm-accent);
+  color: var(--tm-on-accent);
+  font-weight: 500;
+}
+
+:root[data-ui-skin="terminal"] .ss-bands-title {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--tm-text-muted);
+}
+
+:root[data-ui-skin="terminal"] .ss-micro-bar {
+  border-radius: 4px;
+  border-color: var(--tm-border-strong);
+  background-color: var(--tm-surface);
+}
+
+:root[data-ui-skin="terminal"] .ss-micro-btn {
+  border-radius: 3px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--tm-text-muted);
+}
+
+:root[data-ui-skin="terminal"] .ss-micro-btn:hover:not(:disabled) {
+  background-color: var(--tm-hover);
+  color: var(--tm-text);
+}
+
+:root[data-ui-skin="terminal"] .ss-ramp-bar {
+  border-radius: 5px;
+  border-color: var(--tm-border-strong);
+  background-color: var(--tm-surface);
+}
+
+:root[data-ui-skin="terminal"] .ss-band-tab {
+  border-radius: 4px;
+  border-color: var(--tm-border-strong);
+  background-color: var(--tm-control);
+  color: var(--tm-text-muted);
+  font-size: 11.5px;
+}
+
+:root[data-ui-skin="terminal"] .ss-band-tab:hover {
+  background-color: var(--tm-hover);
+  color: var(--tm-text);
+}
+
+:root[data-ui-skin="terminal"] .ss-band-tab.active,
+:root[data-ui-skin="terminal"] .ss-band-tab.active:hover {
+  border-color: var(--tm-accent);
+  background-color: var(--tm-accent);
+  color: var(--tm-on-accent);
+  font-weight: 500;
+}
+
+:root[data-ui-skin="terminal"] .ss-inspector {
+  border-radius: 5px;
+  border-color: var(--tm-border-strong);
+  background-color: var(--tm-surface);
+}
+
+:root[data-ui-skin="terminal"] .ss-inspector-title {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--tm-text);
+}
+
+:root[data-ui-skin="terminal"] .ss-range-pill {
+  border-radius: 3px;
+  border-color: var(--tm-border-strong);
+  background-color: var(--tm-control);
+  color: var(--tm-text-muted);
+  font-size: 11.5px;
+}
+
+:root[data-ui-skin="terminal"] .ss-shape-tray {
+  border-radius: 4px;
+  border-color: var(--tm-border-strong);
+  background-color: var(--tm-control);
+}
+
+:root[data-ui-skin="terminal"] .ss-shape-tile {
+  border-radius: 3px;
+  color: var(--tm-text);
+}
+
+:root[data-ui-skin="terminal"] .ss-shape-tile:hover {
+  background-color: var(--tm-hover);
+}
+
+:root[data-ui-skin="terminal"] .ss-shape-tile.active,
+:root[data-ui-skin="terminal"] .ss-shape-tile.active:hover {
+  background-color: var(--tm-accent);
+  color: var(--tm-on-accent);
+}
+
+:root[data-ui-skin="terminal"] .ss-color-label {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--tm-text-muted);
+}
+
+:root[data-ui-skin="terminal"] .ss-color-swatch {
+  border-radius: 4px;
+  border-color: var(--tm-border-strong);
+}
+
+:root[data-ui-skin="terminal"] .ss-root .picker-label-inline {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--tm-text-muted);
+  min-width: 96px;
+}
+
+:root[data-ui-skin="terminal"] .ss-root .custom-dropdown-trigger {
+  height: 32px !important;
+  border-radius: 5px !important;
+  border: 1px solid var(--tm-border-strong) !important;
+  background-color: var(--tm-control) !important;
+  font-size: 12.5px !important;
+}
+
+:root[data-ui-skin="terminal"] .cf-apply-btn,
+:root[data-ui-skin="terminal"] .cf-apply-btn:hover:not(:disabled) {
+  background-color: var(--tm-accent) !important;
+  color: var(--tm-on-accent) !important;
+  border-color: var(--tm-accent) !important;
+}
+
+:root[data-ui-skin="terminal"] .export-exe-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border: 1px solid var(--tm-border);
+  background: color-mix(in srgb, var(--tm-surface) 88%, transparent);
+}
+
+:root[data-ui-skin="terminal"] .export-exe-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--tm-text-bright);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-ui-skin="terminal"] .export-exe-progress-track {
+  width: 100%;
+  height: 5px;
+  background: var(--tm-panel);
+  border: 1px solid var(--tm-border-strong);
+  overflow: hidden;
+}
+
+:root[data-ui-skin="terminal"] .export-exe-progress-fill {
+  height: 100%;
+  background: var(--tm-accent);
+  transition: width 80ms linear;
+}
+
+:root[data-ui-skin="terminal"] .export-exe-action-bar.exporting {
+  cursor: default;
+}
+
+:root[data-ui-skin="terminal"] .export-exe-cancel-link {
+  color: var(--tm-accent) !important;
+  font-weight: 500;
+}
+
+:root[data-ui-skin="terminal"] .df-export-progress-panel,
+:root[data-ui-skin="terminal"] .df-sidebar-export-progress {
+  border-radius: 3px;
+  border-color: var(--tm-border-strong);
+  background: var(--tm-surface);
+}
+
+:root[data-ui-skin="terminal"] .df-export-progress-track,
+:root[data-ui-skin="terminal"] .df-export-progress-fill {
+  border-radius: 0;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  overflow-y: auto;
+}
+
+/* ── ColourForge.exe: 1:1 Settings.exe / Batch.exe terminal layout ────────── */
+:root[data-ui-skin="terminal"] .cf-terminal-win .settings-exe-scroll {
+  padding: 6px 4px 16px;
+}
+
+:root[data-ui-skin="terminal"] .cf-terminal-win .settings-exe-section-title {
+  margin: 16px 0 10px;
+}
+
+:root[data-ui-skin="terminal"] .cf-terminal-win .settings-exe-section-title.first {
+  margin-top: 2px;
+}
+
+:root[data-ui-skin="terminal"] .cf-terminal-win .export-exe-action-bar {
+  margin-top: 10px !important;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-truncate-link {
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  vertical-align: bottom;
+  padding-bottom: 4px;
+  margin-bottom: -4px;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-preset-menu {
+  min-width: 210px;
+  max-height: 220px;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-menu-hint {
+  color: var(--tm-text-muted);
+  font-size: 11px;
+  margin-left: auto;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+  gap: 6px;
+  align-items: start;
+  margin: 2px 0 14px;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-swatch-tile,
+:root[data-ui-skin="terminal"] .cf-exe-swatch-add {
+  border-radius: 3px !important;
+  border: 1px solid var(--tm-border-strong) !important;
+  box-shadow: none !important;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-swatch-tile:hover {
+  transform: none;
+  border-color: var(--tm-text-bright) !important;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-swatch-tile.selected {
+  border-color: var(--tm-accent) !important;
+  box-shadow: 0 0 0 1px var(--tm-accent) !important;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-swatch-add {
+  background: var(--tm-surface) !important;
+  color: var(--tm-text-muted) !important;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 400;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-swatch-add:hover {
+  border-color: var(--tm-border-hover) !important;
+  background: var(--tm-control) !important;
+  color: var(--tm-text-bright) !important;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-swatch-tile .cf-tile-mini-btn {
+  width: 15px;
+  height: 15px;
+  border-radius: 0;
+  background: transparent !important;
+  font-size: 10px;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-swatch-tile .cf-tile-mini-btn:hover {
+  background: transparent !important;
+  opacity: 1;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-swatch-tile .cf-tile-lock {
+  top: 2px;
+  left: 2px;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-swatch-tile .cf-tile-remove {
+  top: 2px;
+  right: 2px;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-color-wrap {
+  gap: 10px;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-color-wrap .effect-color-input-row {
+  width: auto !important;
+  gap: 6px !important;
+  align-items: center;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-color-wrap .effect-color-popover {
+  left: auto !important;
+  right: 0 !important;
+  width: 224px !important;
+  max-width: none !important;
+  border-radius: 4px !important;
+  border: 1px solid var(--tm-border-strong) !important;
+  background: var(--tm-panel) !important;
+  box-shadow: 0 8px 20px var(--tm-shadow-lg) !important;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-color-wrap .effect-color-popover .replica-callout-arrow {
+  display: none !important;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-color-wrap .effect-color-popover .replica-swatch-preview-box {
+  border-radius: 3px !important;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-color-wrap .effect-swatch-btn {
+  width: 22px !important;
+  height: 22px !important;
+  min-width: 22px !important;
+  min-height: 22px !important;
+  flex-shrink: 0;
+  border-radius: 3px !important;
+  border: 1px solid var(--tm-border-strong) !important;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-color-wrap .effect-hex-input {
+  width: 78px !important;
+  height: 22px !important;
+  padding: 0 6px !important;
+  border-radius: 3px !important;
+  border: 1px solid var(--tm-border-strong) !important;
+  background: var(--tm-surface) !important;
+  color: var(--tm-text-bright) !important;
+  font-family: var(--font-sans) !important;
+  font-size: 12.5px !important;
+  text-align: center !important;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-color-wrap .effect-hex-input:focus {
+  border-color: var(--tm-text-muted) !important;
+}
+
+:root[data-ui-skin="terminal"] .cf-exe-save-input {
+  width: 120px !important;
+  text-align: left !important;
+}
+
+:root[data-ui-skin="terminal"] .df-stage-checker-clip {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:root[data-ui-skin="terminal"] .df-viewport-hud {
+  left: 50%;
+  bottom: 12px;
+  border-radius: 0;
+  padding: 2px 4px;
+  gap: 2px;
+  background: var(--tm-panel);
+  border: 1px solid var(--tm-border-strong);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-ui-skin="terminal"] .df-viewport-hud.animation-offset {
+  bottom: calc(var(--df-timeline-body-h, 160px) + 48px);
+}
+
+:root[data-ui-skin="terminal"] .df-hud-btn {
+  border-radius: 0;
+  height: 24px;
+  min-width: 24px;
+  color: var(--tm-text);
+  font-family: var(--tm-font, monospace);
+}
+
+:root[data-ui-skin="terminal"] .df-hud-btn:hover {
+  background: var(--tm-hover);
+  color: var(--tm-text);
+}
+
+:root[data-ui-skin="terminal"] .df-hud-btn.active {
+  background: var(--tm-accent);
+  color: var(--tm-on-accent);
+  border-color: var(--tm-accent);
+}
+
+:root[data-ui-skin="terminal"] .df-hud-divider {
+  background: var(--tm-border);
+}
+
+
+
+

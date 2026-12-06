@@ -6,6 +6,8 @@ use crate::engine::{
 };
 use crate::palette::FastPaletteLUT;
 
+pub mod custom;
+
 pub struct AlgorithmDescriptor {
     pub id: &'static str,
     pub name: &'static str,
@@ -95,7 +97,7 @@ pub struct RawAlgorithmParams {
     pub swirl: Option<f32>,
     #[serde(default, alias = "cellSize")]
     pub cell_size: Option<f32>,
-    #[serde(default, alias = "edgeSensitivity")]
+    #[serde(default, alias = "edgeSensitivity", alias = "edgeStrength")]
     pub edge_sensitivity: Option<f32>,
     #[serde(default, alias = "checkersSize")]
     pub checkers_size: Option<f32>,
@@ -149,6 +151,34 @@ pub struct RawAlgorithmParams {
     pub stripe_spacing: Option<f32>,
     #[serde(default, alias = "cellRadius")]
     pub cell_radius: Option<f32>,
+    #[serde(default, alias = "screenStrength")]
+    pub screen_strength: Option<f32>,
+    #[serde(default, alias = "chromaMode")]
+    pub chroma_mode: Option<String>,
+    #[serde(default, alias = "shapeShifterConfig")]
+    pub shape_shifter_config: Option<serde_json::Value>,
+    #[serde(default, alias = "carveDepth")]
+    pub carve_depth: Option<f32>,
+    #[serde(default, alias = "woodGrain")]
+    pub wood_grain: Option<f32>,
+    #[serde(default, alias = "roughness")]
+    pub roughness: Option<f32>,
+    #[serde(default, alias = "contourFreq")]
+    pub contour_freq: Option<f32>,
+    #[serde(default, alias = "lineWeight")]
+    pub line_weight: Option<f32>,
+    #[serde(default, alias = "organicDrift")]
+    pub organic_drift: Option<f32>,
+    #[serde(default, alias = "hatchDensity")]
+    pub hatch_density: Option<f32>,
+    #[serde(default, alias = "wobble")]
+    pub wobble: Option<f32>,
+    #[serde(default, alias = "strokeWidth")]
+    pub stroke_width: Option<f32>,
+    #[serde(default, alias = "innerFill")]
+    pub inner_fill: Option<f32>,
+    #[serde(default, alias = "engraveContrast")]
+    pub engrave_contrast: Option<f32>,
 }
 
 pub const ALGORITHM_REGISTRY: &[AlgorithmDescriptor] = &[
@@ -249,6 +279,14 @@ pub const ALGORITHM_REGISTRY: &[AlgorithmDescriptor] = &[
 
     // --- 7. Temporal Effect (1 algorithm) ---
     AlgorithmDescriptor { id: "temporal_kinetic", name: "Temporal Kinetic Dither", category: AlgorithmCategory::Temporal, description: "Continuous temporal phase-shifted dithering for animated media." },
+
+    // --- 8. GlyphForge Ordered Screens (6 algorithms) ---
+    AlgorithmDescriptor { id: "gf_halftone_8x8", name: "Halftone 8x8 Screen (GlyphForge)", category: AlgorithmCategory::Ordered, description: "GlyphForge 8x8 clustered halftone screen with configurable cell period and chroma mode." },
+    AlgorithmDescriptor { id: "gf_radial_screen", name: "Radial Dot Screen (GlyphForge)", category: AlgorithmCategory::Ordered, description: "GlyphForge Euclidean radial dot halftone screen with arbitrary screen angle." },
+    AlgorithmDescriptor { id: "gf_lines_h", name: "Horizontal Line Screen (GlyphForge)", category: AlgorithmCategory::Ordered, description: "GlyphForge sawtooth horizontal scanline threshold ramp." },
+    AlgorithmDescriptor { id: "gf_lines_v", name: "Vertical Line Screen (GlyphForge)", category: AlgorithmCategory::Ordered, description: "GlyphForge sawtooth vertical line threshold ramp." },
+    AlgorithmDescriptor { id: "gf_lines_d", name: "Diagonal Line Screen (GlyphForge)", category: AlgorithmCategory::Ordered, description: "GlyphForge 45-degree diagonal engraving threshold ramp." },
+    AlgorithmDescriptor { id: "gf_white_noise", name: "White Noise Screen (GlyphForge)", category: AlgorithmCategory::Ordered, description: "GlyphForge deterministic integer-avalanche white noise threshold screen." },
 ];
 
 fn is_grid_scaled_algorithm(id: &str) -> bool {
@@ -1787,50 +1825,53 @@ pub fn dither_block_tone(
 ) {
     let w = width as usize;
     let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
     let scale = if params.scale > 0.0 { params.scale as f64 } else { 1.0 }.max(0.05);
     let base_dot = params.dot_size.unwrap_or(4.0) as f64;
     let s = ((base_dot * scale).round() as usize).max(1);
     let half_s = s as f64 / 2.0;
     let max_r = half_s * 0.95;
+    let row_len = w * 4;
 
-    let mut by = 0;
-    while by < h {
-        let max_by = (by + s).min(h);
-        let mut bx = 0;
-        while bx < w {
-            let max_bx = (bx + s).min(w);
-            let cx = bx as f64 + half_s;
+    out.par_chunks_exact_mut(row_len)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let by = (y / s) * s;
             let cy = by as f64 + half_s;
-            let c_x = (cx.floor() as usize).min(w - 1);
             let c_y = (cy.floor() as usize).min(h - 1);
-            let c_idx = (c_y * w + c_x) * 4;
-            let lum = 0.2126 * input[c_idx] as f64 + 0.7152 * input[c_idx + 1] as f64 + 0.0722 * input[c_idx + 2] as f64;
-            let radius = max_r * (0.0_f64.max(1.0 - lum / 255.0)).sqrt();
+            let y_diff = y as f64 - cy;
+            let in_row = &input[y * row_len..(y + 1) * row_len];
+            let mut bx = 0usize;
+            while bx < w {
+                let max_bx = (bx + s).min(w);
+                let cx = bx as f64 + half_s;
+                let c_x = (cx.floor() as usize).min(w - 1);
+                let c_idx = (c_y * w + c_x) * 4;
+                let lum = 0.2126 * input[c_idx] as f64
+                    + 0.7152 * input[c_idx + 1] as f64
+                    + 0.0722 * input[c_idx + 2] as f64;
+                let radius = max_r * (0.0_f64.max(1.0 - lum / 255.0)).sqrt();
 
-            for y in by..max_by {
-                let y_diff = y as f64 - cy;
-                let y_w = y * w;
                 for x in bx..max_bx {
-                    let x_diff = x as f64 - cx;
-                    let dist = js_hypot(x_diff, y_diff);
+                    let dist = js_hypot(x as f64 - cx, y_diff);
                     let threshold = if dist <= radius { 0.75 } else { 0.25 };
-                    let idx = (y_w + x) * 4;
+                    let idx = x * 4;
                     let chosen = lut.inline_pair_match(
-                        input[idx] as f32,
-                        input[idx + 1] as f32,
-                        input[idx + 2] as f32,
+                        in_row[idx] as f32,
+                        in_row[idx + 1] as f32,
+                        in_row[idx + 2] as f32,
                         threshold as f32,
                     );
-                    out[idx] = chosen[0];
-                    out[idx + 1] = chosen[1];
-                    out[idx + 2] = chosen[2];
-                    out[idx + 3] = input[idx + 3];
+                    out_row[idx] = chosen[0];
+                    out_row[idx + 1] = chosen[1];
+                    out_row[idx + 2] = chosen[2];
+                    out_row[idx + 3] = in_row[idx + 3];
                 }
+                bx += s;
             }
-            bx += s;
-        }
-        by += s;
-    }
+        });
 }
 
 pub fn dither_pop_tone(
@@ -1954,31 +1995,37 @@ pub fn dither_checkers(
 ) {
     let w = width as usize;
     let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
     let scale = if params.scale > 0.0 { params.scale as f64 } else { 1.0 }.max(0.05);
     let base = params.checkers_size.unwrap_or(8.0) as f64;
     let s = ((base * scale).round() as usize).max(1);
+    let row_len = w * 4;
 
-    for y in 0..h {
-        let cy = y / s;
-        let y_w = y * w;
-        for x in 0..w {
-            let cx = x / s;
-            let is_alt = ((cx + cy) & 1) == 1;
-            let threshold = if is_alt { 0.35 } else { 0.65 };
-            let idx = (y_w + x) * 4;
+    out.par_chunks_exact_mut(row_len)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let cy = y / s;
+            let in_row = &input[y * row_len..(y + 1) * row_len];
+            for x in 0..w {
+                let cx = x / s;
+                let is_alt = ((cx + cy) & 1) == 1;
+                let threshold = if is_alt { 0.35 } else { 0.65 };
+                let idx = x * 4;
 
-            let chosen = lut.inline_pair_match(
-                input[idx] as f32,
-                input[idx + 1] as f32,
-                input[idx + 2] as f32,
-                threshold as f32,
-            );
-            out[idx] = chosen[0];
-            out[idx + 1] = chosen[1];
-            out[idx + 2] = chosen[2];
-            out[idx + 3] = input[idx + 3];
-        }
-    }
+                let chosen = lut.inline_pair_match(
+                    in_row[idx] as f32,
+                    in_row[idx + 1] as f32,
+                    in_row[idx + 2] as f32,
+                    threshold as f32,
+                );
+                out_row[idx] = chosen[0];
+                out_row[idx + 1] = chosen[1];
+                out_row[idx + 2] = chosen[2];
+                out_row[idx + 3] = in_row[idx + 3];
+            }
+        });
 }
 
 pub fn dither_circle_grid(
@@ -1991,31 +2038,37 @@ pub fn dither_circle_grid(
 ) {
     let w = width as usize;
     let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
     let scale = if params.scale > 0.0 { params.scale as f64 } else { 1.0 }.max(0.05);
     let s = (10.0 * scale).max(0.8);
     let r = (4.0 * scale).max(0.2);
+    let row_len = w * 4;
 
-    for y in 0..h {
-        let cy = ((y as f64 / s).floor() + 0.5) * s;
-        let y_w = y * w;
-        for x in 0..w {
-            let cx = ((x as f64 / s).floor() + 0.5) * s;
-            let is_circle = js_hypot(x as f64 - cx, y as f64 - cy) <= r;
-            let threshold = if is_circle { 0.35 } else { 0.65 };
-            let idx = (y_w + x) * 4;
+    out.par_chunks_exact_mut(row_len)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let cy = ((y as f64 / s).floor() + 0.5) * s;
+            let in_row = &input[y * row_len..(y + 1) * row_len];
+            for x in 0..w {
+                let cx = ((x as f64 / s).floor() + 0.5) * s;
+                let is_circle = js_hypot(x as f64 - cx, y as f64 - cy) <= r;
+                let threshold = if is_circle { 0.35 } else { 0.65 };
+                let idx = x * 4;
 
-            let chosen = lut.inline_pair_match(
-                input[idx] as f32,
-                input[idx + 1] as f32,
-                input[idx + 2] as f32,
-                threshold as f32,
-            );
-            out[idx] = chosen[0];
-            out[idx + 1] = chosen[1];
-            out[idx + 2] = chosen[2];
-            out[idx + 3] = input[idx + 3];
-        }
-    }
+                let chosen = lut.inline_pair_match(
+                    in_row[idx] as f32,
+                    in_row[idx + 1] as f32,
+                    in_row[idx + 2] as f32,
+                    threshold as f32,
+                );
+                out_row[idx] = chosen[0];
+                out_row[idx + 1] = chosen[1];
+                out_row[idx + 2] = chosen[2];
+                out_row[idx + 3] = in_row[idx + 3];
+            }
+        });
 }
 
 pub fn dither_crosshatch(
@@ -2028,46 +2081,52 @@ pub fn dither_crosshatch(
 ) {
     let w = width as usize;
     let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
     let scale = if params.scale > 0.0 { params.scale as f64 } else { 1.0 }.max(0.05);
     let base_spacing = params.line_spacing.unwrap_or(1.0) as f64;
     let spacing = ((base_spacing * scale * 3.0).round() as isize).max(1);
+    let row_len = w * 4;
 
-    for y in 0..h {
-        let y_isize = y as isize;
-        let y_w = y * w;
-        let y_mod = y_isize % spacing == 0;
-        for x in 0..w {
-            let x_isize = x as isize;
-            let idx = (y_w + x) * 4;
-            let lum = 0.2126 * input[idx] as f64 + 0.7152 * input[idx + 1] as f64 + 0.0722 * input[idx + 2] as f64;
-            let mut is_line = false;
+    out.par_chunks_exact_mut(row_len)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let y_isize = y as isize;
+            let y_mod = y_isize.rem_euclid(spacing) == 0;
+            let in_row = &input[y * row_len..(y + 1) * row_len];
+            for x in 0..w {
+                let x_isize = x as isize;
+                let idx = x * 4;
+                let lum = 0.2126 * in_row[idx] as f64 + 0.7152 * in_row[idx + 1] as f64 + 0.0722 * in_row[idx + 2] as f64;
+                let mut is_line = false;
 
-            if lum < 192.0 && y_mod {
-                is_line = true;
-            }
-            if lum < 128.0 && (x_isize % spacing == 0) {
-                is_line = true;
-            }
-            if lum < 64.0 && ((x_isize + y_isize) % spacing == 0) {
-                is_line = true;
-            }
-            if lum < 32.0 && ((x_isize - y_isize) % spacing == 0) {
-                is_line = true;
-            }
+                if lum < 192.0 && y_mod {
+                    is_line = true;
+                }
+                if lum < 128.0 && (x_isize.rem_euclid(spacing) == 0) {
+                    is_line = true;
+                }
+                if lum < 64.0 && ((x_isize + y_isize).rem_euclid(spacing) == 0) {
+                    is_line = true;
+                }
+                if lum < 32.0 && ((x_isize - y_isize).rem_euclid(spacing) == 0) {
+                    is_line = true;
+                }
 
-            let threshold = if is_line { 0.75 } else { 0.25 };
-            let chosen = lut.inline_pair_match(
-                input[idx] as f32,
-                input[idx + 1] as f32,
-                input[idx + 2] as f32,
-                threshold as f32,
-            );
-            out[idx] = chosen[0];
-            out[idx + 1] = chosen[1];
-            out[idx + 2] = chosen[2];
-            out[idx + 3] = input[idx + 3];
-        }
-    }
+                let threshold = if is_line { 0.75 } else { 0.25 };
+                let chosen = lut.inline_pair_match(
+                    in_row[idx] as f32,
+                    in_row[idx + 1] as f32,
+                    in_row[idx + 2] as f32,
+                    threshold as f32,
+                );
+                out_row[idx] = chosen[0];
+                out_row[idx + 1] = chosen[1];
+                out_row[idx + 2] = chosen[2];
+                out_row[idx + 3] = in_row[idx + 3];
+            }
+        });
 }
 
 pub fn dither_diamond_grid(
@@ -2080,32 +2139,38 @@ pub fn dither_diamond_grid(
 ) {
     let w = width as usize;
     let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
     let scale = if params.scale > 0.0 { params.scale as f64 } else { 1.0 }.max(0.05);
     let s = (12.0 * scale).max(0.6);
     let half_s = s / 2.0;
     let limit = s / 2.5;
+    let row_len = w * 4;
 
-    for y in 0..h {
-        let my = ((y as f64 % s) - half_s).abs();
-        let y_w = y * w;
-        for x in 0..w {
-            let mx = ((x as f64 % s) - half_s).abs();
-            let is_diamond = (mx + my) <= limit;
-            let threshold = if is_diamond { 0.35 } else { 0.65 };
-            let idx = (y_w + x) * 4;
+    out.par_chunks_exact_mut(row_len)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let my = ((y as f64).rem_euclid(s) - half_s).abs();
+            let in_row = &input[y * row_len..(y + 1) * row_len];
+            for x in 0..w {
+                let mx = ((x as f64).rem_euclid(s) - half_s).abs();
+                let is_diamond = (mx + my) <= limit;
+                let threshold = if is_diamond { 0.35 } else { 0.65 };
+                let idx = x * 4;
 
-            let chosen = lut.inline_pair_match(
-                input[idx] as f32,
-                input[idx + 1] as f32,
-                input[idx + 2] as f32,
-                threshold as f32,
-            );
-            out[idx] = chosen[0];
-            out[idx + 1] = chosen[1];
-            out[idx + 2] = chosen[2];
-            out[idx + 3] = input[idx + 3];
-        }
-    }
+                let chosen = lut.inline_pair_match(
+                    in_row[idx] as f32,
+                    in_row[idx + 1] as f32,
+                    in_row[idx + 2] as f32,
+                    threshold as f32,
+                );
+                out_row[idx] = chosen[0];
+                out_row[idx + 1] = chosen[1];
+                out_row[idx + 2] = chosen[2];
+                out_row[idx + 3] = in_row[idx + 3];
+            }
+        });
 }
 
 pub fn dither_diamond(
@@ -2118,34 +2183,40 @@ pub fn dither_diamond(
 ) {
     let w = width as usize;
     let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
     let scale = if params.scale > 0.0 { params.scale as f64 } else { 1.0 }.max(0.05);
     let base_period = params.period.unwrap_or(8.0) as f64;
     let s = (base_period * scale).max(0.6);
     let half_s = s / 2.0;
+    let row_len = w * 4;
 
-    for y in 0..h {
-        let my = ((y as f64 % s) - half_s).abs();
-        let y_w = y * w;
-        for x in 0..w {
-            let mx = ((x as f64 % s) - half_s).abs();
-            let d = (mx + my) / s;
-            let idx = (y_w + x) * 4;
-            let lum = 0.2126 * input[idx] as f64 + 0.7152 * input[idx + 1] as f64 + 0.0722 * input[idx + 2] as f64;
-            let target = 1.0 - lum / 255.0;
-            let threshold = if d <= target { 0.75 } else { 0.25 };
+    out.par_chunks_exact_mut(row_len)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let my = ((y as f64).rem_euclid(s) - half_s).abs();
+            let in_row = &input[y * row_len..(y + 1) * row_len];
+            for x in 0..w {
+                let mx = ((x as f64).rem_euclid(s) - half_s).abs();
+                let d = (mx + my) / s;
+                let idx = x * 4;
+                let lum = 0.2126 * in_row[idx] as f64 + 0.7152 * in_row[idx + 1] as f64 + 0.0722 * in_row[idx + 2] as f64;
+                let target = 1.0 - lum / 255.0;
+                let threshold = if d <= target { 0.75 } else { 0.25 };
 
-            let chosen = lut.inline_pair_match(
-                input[idx] as f32,
-                input[idx + 1] as f32,
-                input[idx + 2] as f32,
-                threshold as f32,
-            );
-            out[idx] = chosen[0];
-            out[idx + 1] = chosen[1];
-            out[idx + 2] = chosen[2];
-            out[idx + 3] = input[idx + 3];
-        }
-    }
+                let chosen = lut.inline_pair_match(
+                    in_row[idx] as f32,
+                    in_row[idx + 1] as f32,
+                    in_row[idx + 2] as f32,
+                    threshold as f32,
+                );
+                out_row[idx] = chosen[0];
+                out_row[idx + 1] = chosen[1];
+                out_row[idx + 2] = chosen[2];
+                out_row[idx + 3] = in_row[idx + 3];
+            }
+        });
 }
 
 pub fn dither_gridlock_traffic(
@@ -2158,30 +2229,36 @@ pub fn dither_gridlock_traffic(
 ) {
     let w = width as usize;
     let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
     let scale = if params.scale > 0.0 { params.scale as f64 } else { 1.0 }.max(0.05);
     let step = ((8.0 * scale).round() as isize).max(1);
+    let row_len = w * 4;
 
-    for y in 0..h {
-        let y_isize = y as isize;
-        let y_w = y * w;
-        for x in 0..w {
-            let x_isize = x as isize;
-            let is_line = ((x_isize + y_isize) % step == 0) || ((x_isize - y_isize) % step == 0);
-            let threshold = if is_line { 0.75 } else { 0.25 };
-            let idx = (y_w + x) * 4;
+    out.par_chunks_exact_mut(row_len)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let y_isize = y as isize;
+            let in_row = &input[y * row_len..(y + 1) * row_len];
+            for x in 0..w {
+                let x_isize = x as isize;
+                let is_line = ((x_isize + y_isize).rem_euclid(step) == 0) || ((x_isize - y_isize).rem_euclid(step) == 0);
+                let threshold = if is_line { 0.75 } else { 0.25 };
+                let idx = x * 4;
 
-            let chosen = lut.inline_pair_match(
-                input[idx] as f32,
-                input[idx + 1] as f32,
-                input[idx + 2] as f32,
-                threshold as f32,
-            );
-            out[idx] = chosen[0];
-            out[idx + 1] = chosen[1];
-            out[idx + 2] = chosen[2];
-            out[idx + 3] = input[idx + 3];
-        }
-    }
+                let chosen = lut.inline_pair_match(
+                    in_row[idx] as f32,
+                    in_row[idx + 1] as f32,
+                    in_row[idx + 2] as f32,
+                    threshold as f32,
+                );
+                out_row[idx] = chosen[0];
+                out_row[idx + 1] = chosen[1];
+                out_row[idx + 2] = chosen[2];
+                out_row[idx + 3] = in_row[idx + 3];
+            }
+        });
 }
 
 pub fn dither_heart_grid(
@@ -2194,37 +2271,43 @@ pub fn dither_heart_grid(
 ) {
     let w = width as usize;
     let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
     let scale = if params.scale > 0.0 { params.scale as f64 } else { 1.0 }.max(0.05);
     let s = (16.0 * scale).max(0.8);
     let half_s = s / 2.0;
     let denom = s * 0.35;
+    let row_len = w * 4;
 
-    for y in 0..h {
-        let cy = (y as f64 / s).floor() * s + half_s;
-        let v = -(y as f64 - cy) / denom;
-        let v2 = v * v;
-        let v3 = v2 * v;
-        let y_w = y * w;
-        for x in 0..w {
-            let cx = (x as f64 / s).floor() * s + half_s;
-            let u = (x as f64 - cx) / denom;
-            let u2 = u * u;
-            let is_heart = (u2 + v2 - 1.0).powi(3) - u2 * v3 <= 0.0;
-            let threshold = if is_heart { 0.75 } else { 0.25 };
-            let idx = (y_w + x) * 4;
+    out.par_chunks_exact_mut(row_len)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let cy = (y as f64 / s).floor() * s + half_s;
+            let v = -(y as f64 - cy) / denom;
+            let v2 = v * v;
+            let v3 = v2 * v;
+            let in_row = &input[y * row_len..(y + 1) * row_len];
+            for x in 0..w {
+                let cx = (x as f64 / s).floor() * s + half_s;
+                let u = (x as f64 - cx) / denom;
+                let u2 = u * u;
+                let is_heart = (u2 + v2 - 1.0).powi(3) - u2 * v3 <= 0.0;
+                let threshold = if is_heart { 0.75 } else { 0.25 };
+                let idx = x * 4;
 
-            let chosen = lut.inline_pair_match(
-                input[idx] as f32,
-                input[idx + 1] as f32,
-                input[idx + 2] as f32,
-                threshold as f32,
-            );
-            out[idx] = chosen[0];
-            out[idx + 1] = chosen[1];
-            out[idx + 2] = chosen[2];
-            out[idx + 3] = input[idx + 3];
-        }
-    }
+                let chosen = lut.inline_pair_match(
+                    in_row[idx] as f32,
+                    in_row[idx + 1] as f32,
+                    in_row[idx + 2] as f32,
+                    threshold as f32,
+                );
+                out_row[idx] = chosen[0];
+                out_row[idx + 1] = chosen[1];
+                out_row[idx + 2] = chosen[2];
+                out_row[idx + 3] = in_row[idx + 3];
+            }
+        });
 }
 
 pub fn dither_print_pattern(
@@ -2283,31 +2366,37 @@ pub fn dither_square_mosaic(
 ) {
     let w = width as usize;
     let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
     let scale = if params.scale > 0.0 { params.scale as f64 } else { 1.0 }.max(0.05);
     let base_block = params.block_size.unwrap_or(8.0) as f64;
     let s = ((base_block * scale).round() as usize).max(1);
     let gap = s.min(((scale).round() as usize).max(1));
+    let row_len = w * 4;
 
-    for y in 0..h {
-        let is_gap_y = (y % s) < gap;
-        let y_w = y * w;
-        for x in 0..w {
-            let is_gap = is_gap_y || ((x % s) < gap);
-            let threshold = if is_gap { 0.75 } else { 0.25 };
-            let idx = (y_w + x) * 4;
+    out.par_chunks_exact_mut(row_len)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let is_gap_y = (y % s) < gap;
+            let in_row = &input[y * row_len..(y + 1) * row_len];
+            for x in 0..w {
+                let is_gap = is_gap_y || ((x % s) < gap);
+                let threshold = if is_gap { 0.75 } else { 0.25 };
+                let idx = x * 4;
 
-            let chosen = lut.inline_pair_match(
-                input[idx] as f32,
-                input[idx + 1] as f32,
-                input[idx + 2] as f32,
-                threshold as f32,
-            );
-            out[idx] = chosen[0];
-            out[idx + 1] = chosen[1];
-            out[idx + 2] = chosen[2];
-            out[idx + 3] = input[idx + 3];
-        }
-    }
+                let chosen = lut.inline_pair_match(
+                    in_row[idx] as f32,
+                    in_row[idx + 1] as f32,
+                    in_row[idx + 2] as f32,
+                    threshold as f32,
+                );
+                out_row[idx] = chosen[0];
+                out_row[idx + 1] = chosen[1];
+                out_row[idx + 2] = chosen[2];
+                out_row[idx + 3] = in_row[idx + 3];
+            }
+        });
 }
 
 pub fn dither_stippling(
@@ -2320,33 +2409,39 @@ pub fn dither_stippling(
 ) {
     let w = width as usize;
     let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
     let scale = if params.scale > 0.0 { params.scale as f64 } else { 1.0 }.max(0.05);
     let density = params.dot_density.unwrap_or(1.0) as f64;
+    let row_len = w * 4;
 
-    for y in 0..h {
-        let sy = (y as f64 / scale).floor();
-        let y_w = y * w;
-        for x in 0..w {
-            let sx = (x as f64 / scale).floor();
-            let idx = (y_w + x) * 4;
-            let lum = 0.2126 * input[idx] as f64 + 0.7152 * input[idx + 1] as f64 + 0.0722 * input[idx + 2] as f64;
-            let pseudo = (sx * 12.9898 + sy * 78.233).sin() * 43758.5453;
-            let rand = ((pseudo % 1.0) + 1.0) % 1.0;
-            let threshold_val = (1.0 - lum / 255.0) * (0.3 + density * 0.07);
-            let threshold = if rand < threshold_val { 0.8 } else { 0.2 };
+    out.par_chunks_exact_mut(row_len)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let sy = (y as f64 / scale).floor();
+            let in_row = &input[y * row_len..(y + 1) * row_len];
+            for x in 0..w {
+                let sx = (x as f64 / scale).floor();
+                let idx = x * 4;
+                let lum = 0.2126 * in_row[idx] as f64 + 0.7152 * in_row[idx + 1] as f64 + 0.0722 * in_row[idx + 2] as f64;
+                let pseudo = (sx * 12.9898 + sy * 78.233).sin() * 43758.5453;
+                let rand = ((pseudo % 1.0) + 1.0) % 1.0;
+                let threshold_val = (1.0 - lum / 255.0) * (0.3 + density * 0.07);
+                let threshold = if rand < threshold_val { 0.8 } else { 0.2 };
 
-            let chosen = lut.inline_pair_match(
-                input[idx] as f32,
-                input[idx + 1] as f32,
-                input[idx + 2] as f32,
-                threshold as f32,
-            );
-            out[idx] = chosen[0];
-            out[idx + 1] = chosen[1];
-            out[idx + 2] = chosen[2];
-            out[idx + 3] = input[idx + 3];
-        }
-    }
+                let chosen = lut.inline_pair_match(
+                    in_row[idx] as f32,
+                    in_row[idx + 1] as f32,
+                    in_row[idx + 2] as f32,
+                    threshold as f32,
+                );
+                out_row[idx] = chosen[0];
+                out_row[idx + 1] = chosen[1];
+                out_row[idx + 2] = chosen[2];
+                out_row[idx + 3] = in_row[idx + 3];
+            }
+        });
 }
 
 // -------------------------------------------------------------
@@ -3565,6 +3660,34 @@ pub fn apply_algorithm_raw_params(
         }
         "tri_poly" => {
             dither_tri_poly(width, height, input, out, &lut, params);
+            Ok(())
+        }
+        "gf_halftone_8x8" | "gf_radial_screen" | "gf_lines_h" | "gf_lines_v" | "gf_lines_d" | "gf_white_noise" => {
+            dither_glyphforge_screen(&norm_id, width, height, input, out, &lut, params);
+            Ok(())
+        }
+        "shape_shifter" => {
+            custom::dither_shape_shifter(width, height, input, out, &lut, palette, params);
+            Ok(())
+        }
+        "medieval_block" => {
+            custom::dither_medieval_block(width, height, input, out, &lut, palette, params);
+            Ok(())
+        }
+        "medieval_contour" => {
+            custom::dither_medieval_contour(width, height, input, out, &lut, palette, params);
+            Ok(())
+        }
+        "medieval_crosshatch" => {
+            custom::dither_medieval_crosshatch(width, height, input, out, &lut, palette, params);
+            Ok(())
+        }
+        "medieval_outline" => {
+            custom::dither_medieval_outline(width, height, input, out, &lut, palette, params);
+            Ok(())
+        }
+        "medieval_parallel" => {
+            custom::dither_medieval_parallel(width, height, input, out, &lut, palette, params);
             Ok(())
         }
         other => {
@@ -5695,6 +5818,7 @@ fn apply_vhs_tracking(image: &mut RgbaImage, settings: &DitherSettings, lut: &Fa
     }
 }
 
+
 fn apply_bad_ram(image: &mut RgbaImage, settings: &DitherSettings, lut: &FastPaletteLUT) {
     let (width, height) = image.dimensions();
     for y in 0..height {
@@ -5759,6 +5883,7 @@ fn apply_matrix_rake(image: &mut RgbaImage, settings: &DitherSettings, lut: &Fas
     }
 }
 
+
 fn apply_static_snow(image: &mut RgbaImage, settings: &DitherSettings, lut: &FastPaletteLUT) {
     let (width, height) = image.dimensions();
     let amount = settings.noise_amount.max(0.2);
@@ -5777,6 +5902,7 @@ fn apply_static_snow(image: &mut RgbaImage, settings: &DitherSettings, lut: &Fas
         }
     }
 }
+
 
 fn apply_sync_pulse_loss(image: &mut RgbaImage, settings: &DitherSettings, lut: &FastPaletteLUT) {
     let (width, height) = image.dimensions();
@@ -5864,6 +5990,7 @@ fn apply_moire_glitch(image: &mut RgbaImage, settings: &DitherSettings, lut: &Fa
     }
 }
 
+
 // -------------------------------------------------------------
 // SPECIAL EFFECTS (16 ALGORITHMS)
 // -------------------------------------------------------------
@@ -5909,6 +6036,7 @@ fn apply_blue_noise(image: &mut RgbaImage, settings: &DitherSettings, lut: &Fast
     }
 }
 
+
 fn apply_gaussian_noise(image: &mut RgbaImage, settings: &DitherSettings, lut: &FastPaletteLUT) {
     let (width, height) = image.dimensions();
     for y in 0..height {
@@ -5930,6 +6058,7 @@ fn apply_gaussian_noise(image: &mut RgbaImage, settings: &DitherSettings, lut: &
     }
 }
 
+
 fn apply_perlin_gradient(image: &mut RgbaImage, settings: &DitherSettings, lut: &FastPaletteLUT) {
     let (width, height) = image.dimensions();
     let scale = settings.scale * 0.05;
@@ -5949,6 +6078,7 @@ fn apply_perlin_gradient(image: &mut RgbaImage, settings: &DitherSettings, lut: 
         }
     }
 }
+
 
 #[allow(dead_code)]
 fn apply_riemersma(image: &mut RgbaImage, settings: &DitherSettings) {
@@ -5979,6 +6109,7 @@ fn apply_tpdf_noise(image: &mut RgbaImage, settings: &DitherSettings, lut: &Fast
         }
     }
 }
+
 
 fn apply_companding_curve(image: &mut RgbaImage, _settings: &DitherSettings, lut: &FastPaletteLUT) {
     let (width, height) = image.dimensions();
@@ -6040,6 +6171,7 @@ fn apply_sobel_feature(image: &mut RgbaImage, _settings: &DitherSettings, lut: &
     }
 }
 
+
 fn apply_laplacian_mod(image: &mut RgbaImage, settings: &DitherSettings, lut: &FastPaletteLUT) {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
@@ -6098,6 +6230,7 @@ fn apply_voronoi_cellular(image: &mut RgbaImage, settings: &DitherSettings, lut:
         }
     }
 }
+
 
 fn apply_diffusion_blur(image: &mut RgbaImage, settings: &DitherSettings) {
     apply_error_diffusion(image, settings, &BURKES_KERNEL, 32.0);
@@ -6197,6 +6330,133 @@ fn apply_temporal_kinetic(image: &mut RgbaImage, settings: &DitherSettings, lut:
             ];
             let nearest = lut.inline_match(target[0], target[1], target[2]);
             image.put_pixel(x, y, Rgba([nearest[0], nearest[1], nearest[2], p[3]]));
+        }
+    }
+}
+
+// -------------------------------------------------------------
+// GLYPHFORGE ORDERED / SCREEN DITHERING (6 ALGORITHMS)
+// -------------------------------------------------------------
+const GF_HALFTONE_8X8: [[u8; 8]; 8] = [
+    [24, 10, 12, 26, 35, 47, 49, 37],
+    [8, 0, 2, 14, 45, 59, 61, 51],
+    [22, 6, 4, 16, 43, 57, 63, 53],
+    [30, 20, 18, 28, 33, 41, 55, 39],
+    [34, 46, 48, 36, 25, 11, 13, 27],
+    [44, 58, 60, 50, 9, 1, 3, 15],
+    [42, 56, 62, 52, 23, 7, 5, 17],
+    [32, 40, 54, 38, 31, 21, 19, 29],
+];
+
+#[inline(always)]
+fn gf_hash_noise(x: i32, y: i32, seed: i32) -> f64 {
+    let mut e = (x.wrapping_mul(0x466f45d) ^ y.wrapping_mul(0x127409f) ^ seed.wrapping_mul(0x27d4eb2f)) as u32;
+    e = (e ^ (e >> 13)).wrapping_mul(0x4bf19f61);
+    ((e ^ (e >> 16)) & 255) as f64 / 255.0
+}
+
+fn dither_glyphforge_screen(
+    norm_id: &str,
+    width: u32,
+    height: u32,
+    input: &[u8],
+    out: &mut [u8],
+    lut: &FastPaletteLUT,
+    params: &RawAlgorithmParams,
+) {
+    let raw_thresh = if params.threshold.is_nan() { 0.5 } else { params.threshold };
+    let threshold = (if raw_thresh > 1.0 { raw_thresh / 100.0 } else { raw_thresh }) as f64;
+    let strength = (params.screen_strength.unwrap_or(1.0).max(0.0)) as f64;
+    let noise_amount = (params.noise_amount.unwrap_or(0.0).max(0.0)) as f64;
+    let cell_size = (params.cell_size.unwrap_or(8.0)) as f64;
+    let angle_deg = (params.angle.unwrap_or(0.0)) as f64;
+    let chroma_mode = params.chroma_mode.as_deref().unwrap_or("standard");
+    let ox = params.offset_x.unwrap_or(0.0).trunc() as i32;
+    let oy = params.offset_y.unwrap_or(0.0).trunc() as i32;
+    let seed = params.temporal_seed as i32;
+    let scale = (params.scale.max(0.05)) as f64;
+
+    let f_bias = (threshold - 0.5) * 254.0;
+    let period_i = (cell_size.trunc() as i32).max(2);
+    let period_f = period_i as f64;
+    let half_cell = period_f * 0.5;
+    let rad = angle_deg * std::f64::consts::PI / 180.0;
+    let has_rot = rad.abs() > 1e-12;
+    let cos_a = if has_rot { rad.cos() } else { 1.0 };
+    let sin_a = if has_rot { rad.sin() } else { 0.0 };
+    let step8 = cell_size.max(0.1) / 8.0;
+
+    let w = width as usize;
+    let h = height as usize;
+
+    for y in 0..h {
+        let sy = y as i32 + oy;
+        for x in 0..w {
+            let sx = x as i32 + ox;
+            let screen = match norm_id {
+                "gf_halftone_8x8" => {
+                    let cx = (sx as f64 / step8).floor() as i32;
+                    let cy = (sy as f64 / step8).floor() as i32;
+                    (GF_HALFTONE_8X8[(cy & 7) as usize][(cx & 7) as usize] as f64 + 0.5) / 64.0 * 255.0
+                }
+                "gf_radial_screen" => {
+                    let sxf = sx as f64;
+                    let syf = sy as f64;
+                    let rx = if has_rot { sxf * cos_a - syf * sin_a } else { sxf };
+                    let ry = if has_rot { sxf * sin_a + syf * cos_a } else { syf };
+                    let dx = rx.rem_euclid(period_f) - half_cell;
+                    let dy = ry.rem_euclid(period_f) - half_cell;
+                    ((dx * dx + dy * dy).sqrt() / (0.707 * period_f) * 255.0).min(255.0)
+                }
+                "gf_lines_h" => (sy.rem_euclid(period_i) as f64) * 255.0 / period_f,
+                "gf_lines_v" => (sx.rem_euclid(period_i) as f64) * 255.0 / period_f,
+                "gf_lines_d" => ((sx + sy).rem_euclid(period_i) as f64) * 255.0 / period_f,
+                "gf_white_noise" => {
+                    let nx = (sx as f64 / scale).floor() as i32;
+                    let ny = (sy as f64 / scale).floor() as i32;
+                    let mut n = (nx.wrapping_mul(0x466f45d) ^ ny.wrapping_mul(0x127409f)) as u32;
+                    n = (n ^ (n >> 13)).wrapping_mul(0x4bf19f61);
+                    ((n ^ (n >> 16)) & 255) as f64
+                }
+                _ => 128.0,
+            };
+
+            let noise_jitter = if noise_amount > 0.0 {
+                (gf_hash_noise(x as i32, y as i32, seed) - 0.5) * noise_amount * 128.0
+            } else {
+                0.0
+            };
+
+            let idx = (y * w + x) * 4;
+            let r = input[idx] as f64;
+            let g = input[idx + 1] as f64;
+            let b = input[idx + 2] as f64;
+
+            if chroma_mode == "luminance" {
+                let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                let cut = ((screen - 128.0) * strength + 128.0 + f_bias + noise_jitter).clamp(0.0, 255.0);
+                let v = if lum > cut { 255.0f32 } else { 0.0f32 };
+                let nearest = lut.inline_match(v, v, v);
+                out[idx] = nearest[0];
+                out[idx + 1] = nearest[1];
+                out[idx + 2] = nearest[2];
+            } else if chroma_mode == "perChannel" {
+                let cut = ((screen - 128.0) * strength + 128.0 + f_bias + noise_jitter).clamp(0.0, 255.0);
+                out[idx] = if r > cut { 255 } else { 0 };
+                out[idx + 1] = if g > cut { 255 } else { 0 };
+                out[idx + 2] = if b > cut { 255 } else { 0 };
+            } else {
+                let l = ((screen - 128.0) * strength + 128.0 - f_bias + noise_jitter).clamp(0.0, 255.0);
+                let e = (l - 128.0) * 0.5;
+                let tr = (r + e).clamp(0.0, 255.0) as f32;
+                let tg = (g + e).clamp(0.0, 255.0) as f32;
+                let tb = (b + e).clamp(0.0, 255.0) as f32;
+                let nearest = lut.inline_match(tr, tg, tb);
+                out[idx] = nearest[0];
+                out[idx + 1] = nearest[1];
+                out[idx + 2] = nearest[2];
+            }
+            out[idx + 3] = input[idx + 3];
         }
     }
 }

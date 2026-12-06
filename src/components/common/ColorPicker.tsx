@@ -207,7 +207,7 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        closePicker(false);
+        closePicker(true);
       }
     };
 

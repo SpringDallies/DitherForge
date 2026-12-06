@@ -38,6 +38,8 @@ export interface DitherForgeSettings {
   animations: boolean;
   highQualityZoom: boolean;
   uiSkin: string;
+  shapeCheckboxes?: boolean;
+  customAccentOverride?: string;
   // 3D / 2D Anvil Logo Settings
   logoMode: LogoMode;
   logoResolution: 64 | 128 | 256 | 512;

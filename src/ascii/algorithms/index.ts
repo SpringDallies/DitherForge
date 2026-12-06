@@ -8,7 +8,8 @@ import {
   asciiThreshold,
   asciiPosterized,
   asciiGammaWeighted,
-  asciiEdgeEnhanced
+  asciiEdgeEnhanced,
+  asciiBrightnessMatched
 } from './tonal';
 import {
   asciiBayer,
@@ -32,6 +33,14 @@ import {
   asciiTextMosaic,
   asciiSilhouette
 } from './artistic';
+import {
+  asciiForensicBitmap,
+  asciiKeycap,
+  asciiStudioPalette,
+  asciiSpecimen,
+  asciiFormsHalftone,
+  asciiMixedPools
+} from './glyphforgeAscii';
 
 const BASE_FEATURES = {
   supportsColorPalettes: true,
@@ -150,6 +159,19 @@ export const ASCII_ALGORITHM_REGISTRY: AsciiAlgorithmDescriptor[] = [
       { id: 'edgeStrength', label: 'Edge Boost', type: 'slider', min: 0.0, max: 2.0, step: 0.05, defaultValue: 0.85 },
       { id: 'edgeThreshold', label: 'Edge Threshold', type: 'slider', min: 0.1, max: 0.9, step: 0.02, defaultValue: 0.35 },
       { id: 'structuralOverride', label: 'Stroke Override', type: 'toggle', defaultValue: true }
+    ]
+  },
+  {
+    id: 'ascii-brightness-matched',
+    name: 'Brightness Matched',
+    category: 'ascii',
+    family: 'tonal',
+    description: 'Brightness-matched ASCII mode selecting glyphs by true rendered foreground/background luminance with optional diffusion.',
+    complexity: 'moderate',
+    features: { ...BASE_FEATURES },
+    controls: [
+      { id: 'brightnessWeight', label: 'Color Brightness Match', type: 'slider', min: 0.0, max: 1.0, step: 0.05, defaultValue: 1.0 },
+      { id: 'errorDiffusion', label: 'Error Diffusion', type: 'slider', min: 0.0, max: 1.0, step: 0.05, defaultValue: 0.35 }
     ]
   },
 
@@ -416,10 +438,166 @@ export const ASCII_ALGORITHM_REGISTRY: AsciiAlgorithmDescriptor[] = [
       { id: 'invertMask', label: 'Invert Silhouette', type: 'toggle', defaultValue: false },
       { id: 'softEdge', label: 'Edge Softness', type: 'slider', min: 0.0, max: 0.3, step: 0.01, defaultValue: 0.05 }
     ]
+  },
+  // Family 5: GlyphForge Verbatim ASCII Modes (25–30)
+  {
+    id: 'ascii-forensic-bitmap',
+    name: 'Forensic 5×5 Bitmap',
+    category: 'ascii',
+    family: 'geometry',
+    description: 'GlyphForge Forensics hardware 5x5 bitmap glyph matrix with S-curve X-ray contrast, scanlines, and corner marks.',
+    complexity: 'moderate',
+    features: { ...BASE_FEATURES },
+    controls: [
+      { id: 'xContrast', label: 'X-Ray Contrast', type: 'slider', min: 0.0, max: 1.0, step: 0.05, defaultValue: 0.6 },
+      { id: 'coverage', label: 'Coverage Hatch', type: 'slider', min: 0.1, max: 1.0, step: 0.02, defaultValue: 1.0 },
+      { id: 'overlay', label: 'Diagnostic Overlay', type: 'slider', min: 0.0, max: 1.0, step: 0.05, defaultValue: 0.55 },
+      { id: 'scanlines', label: 'Monitor Scanlines', type: 'toggle', defaultValue: true }
+    ]
+  },
+  {
+    id: 'ascii-keycap',
+    name: 'Keycap ASCII',
+    category: 'ascii',
+    family: 'artistic',
+    description: 'GlyphForge 3D molded mechanical keycaps with bevel lighting, hollow highlight caps, matrix grid, and accent legends.',
+    complexity: 'moderate',
+    features: { ...BASE_FEATURES },
+    controls: [
+      { id: 'keySize', label: 'Key Size', type: 'slider', min: 10, max: 95, step: 1, defaultValue: 35 },
+      { id: 'gap', label: 'Key Gap', type: 'slider', min: 0.05, max: 0.65, step: 0.02, defaultValue: 0.24 },
+      { id: 'radius', label: 'Corner Radius', type: 'slider', min: 0.0, max: 0.85, step: 0.05, defaultValue: 0.28 },
+      { id: 'bevel', label: 'Keycap Bevel', type: 'slider', min: 0.0, max: 1.0, step: 0.05, defaultValue: 0.4 },
+      { id: 'cutoff', label: 'Dark Cutoff', type: 'slider', min: 0.0, max: 0.6, step: 0.02, defaultValue: 0.16 },
+      { id: 'invertKeys', label: 'Highlight Glass Caps', type: 'slider', min: 0.0, max: 0.8, step: 0.05, defaultValue: 0.2 },
+      { id: 'accent', label: 'Accent Keys', type: 'slider', min: 0.0, max: 1.0, step: 0.05, defaultValue: 0.18 },
+      { id: 'grid', label: 'Plate Grid', type: 'slider', min: 0.0, max: 1.0, step: 0.05, defaultValue: 0.22 },
+      {
+        id: 'kcChars',
+        label: 'Keycap Legends',
+        type: 'dropdown',
+        defaultValue: 'classic',
+        options: [
+          { value: 'classic', label: 'Classic Legends' },
+          { value: 'hex', label: 'Hexadecimal' },
+          { value: 'binary', label: 'Binary 01' },
+          { value: 'letters', label: 'Letter Keys' },
+          { value: 'blocks', label: 'Block Shades' }
+        ]
+      },
+      { id: 'keyColor', label: 'Keycap Base Color', type: 'color', defaultValue: '#4a9e96' },
+      { id: 'accentColor', label: 'Accent Key Color', type: 'color', defaultValue: '#f2ce4a' }
+    ]
+  },
+  {
+    id: 'ascii-studio-palette',
+    name: 'ASCII Studio Bands',
+    category: 'ascii',
+    family: 'artistic',
+    description: 'GlyphForge ASCII Studio quantized luminance bands across 15 curated neon/studio palettes.',
+    complexity: 'simple',
+    features: { ...BASE_FEATURES },
+    controls: [
+      {
+        id: 'studioPalette',
+        label: 'Studio Palette',
+        type: 'dropdown',
+        defaultValue: 'acidPop',
+        options: [
+          { value: 'acidPop', label: 'Acid Pop' },
+          { value: 'cmykShock', label: 'CMYK Shock' },
+          { value: 'yvesDots', label: 'Yves Dots' },
+          { value: 'candyDots', label: 'Candy Dots' },
+          { value: 'toxicGreen', label: 'Toxic Green' },
+          { value: 'purplePop', label: 'Purple Pop' },
+          { value: 'nightDots', label: 'Night Dots' },
+          { value: 'lemonade', label: 'Lemonade' },
+          { value: 'neonSunset', label: 'Neon Sunset' },
+          { value: 'cottonCandy', label: 'Cotton Candy' },
+          { value: 'laserGrid', label: 'Laser Grid' },
+          { value: 'vapor', label: 'Vapor' },
+          { value: 'heat', label: 'Heat' },
+          { value: 'blueprint', label: 'Blueprint' },
+          { value: 'mono', label: 'Studio Mono' }
+        ]
+      },
+      { id: 'bandSpread', label: 'Band Spread', type: 'slider', min: 0.0, max: 1.0, step: 0.05, defaultValue: 0.2 },
+      { id: 'confetti', label: 'Color Confetti', type: 'slider', min: 0.0, max: 1.0, step: 0.05, defaultValue: 0.05 },
+      { id: 'seed', label: 'Seed', type: 'slider', min: 1, max: 99, step: 1, defaultValue: 1 }
+    ]
+  },
+  {
+    id: 'ascii-specimen',
+    name: 'Specimen Inspector',
+    category: 'ascii',
+    family: 'geometry',
+    description: 'GlyphForge Sobel-saliency Specimen Inspector with 6-quadrant callout boxes, coordinate tags, and dashed Bezier connectors.',
+    complexity: 'moderate',
+    features: { ...BASE_FEATURES },
+    controls: [
+      { id: 'gridLines', label: 'Grid Lines', type: 'slider', min: 0.0, max: 1.0, step: 0.05, defaultValue: 0.35 },
+      { id: 'boxDensity', label: 'Specimen Boxes', type: 'slider', min: 0.1, max: 1.0, step: 0.05, defaultValue: 0.67 },
+      { id: 'boxSize', label: 'Box Scale', type: 'slider', min: 0.4, max: 2.0, step: 0.05, defaultValue: 1.0 },
+      { id: 'connectors', label: 'Bezier Connectors', type: 'slider', min: 0.0, max: 1.0, step: 0.05, defaultValue: 0.55 },
+      { id: 'asciiMix', label: 'ASCII Underlay', type: 'slider', min: 0.0, max: 1.0, step: 0.05, defaultValue: 0.1 },
+      { id: 'seed', label: 'Seed', type: 'slider', min: 1, max: 99, step: 1, defaultValue: 1 },
+      { id: 'boxColor', label: 'Box Highlight Color', type: 'color', defaultValue: '#b4dc64' }
+    ]
+  },
+  {
+    id: 'ascii-forms-halftone',
+    name: 'Forms Matrix',
+    category: 'ascii',
+    family: 'artistic',
+    description: 'GlyphForge geometric form matrix (flower, ring, diamond, hourglass, dot) scaled by cell luminance.',
+    complexity: 'simple',
+    features: { ...BASE_FEATURES },
+    controls: [
+      {
+        id: 'formShape',
+        label: 'Form Shape',
+        type: 'dropdown',
+        defaultValue: 'flower',
+        options: [
+          { value: 'flower', label: 'Flower Petals' },
+          { value: 'ring', label: 'Ring' },
+          { value: 'diamond', label: 'Diamond' },
+          { value: 'hourglass', label: 'Hourglass' },
+          { value: 'dot', label: 'Circle Dot' }
+        ]
+      },
+      { id: 'power', label: 'Size Power', type: 'slider', min: 0.3, max: 2.5, step: 0.05, defaultValue: 1.0 },
+      { id: 'rays', label: 'Petal Rays', type: 'slider', min: 3, max: 12, step: 1, defaultValue: 6 },
+      { id: 'jitter', label: 'Cell Jitter', type: 'slider', min: 0.0, max: 1.0, step: 0.05, defaultValue: 0.0 }
+    ]
+  },
+  {
+    id: 'ascii-mixed-pools',
+    name: 'Mixed Style Pools',
+    category: 'ascii',
+    family: 'tonal',
+    description: 'GlyphForge multi-pool deterministic hash character mixer (shades, vertical lines, diagonals, crosses, diamonds).',
+    complexity: 'simple',
+    features: { ...BASE_FEATURES },
+    controls: [
+      { id: 'coverage', label: 'Coverage Hatch', type: 'slider', min: 0.1, max: 1.0, step: 0.02, defaultValue: 1.0 }
+    ]
   }
 ];
 
 export const ASCII_ALGORITHM_IDS = new Set<string>(ASCII_ALGORITHM_REGISTRY.map((a) => a.id));
+
+/** ASCII modes whose artwork is produced pixel-for-pixel via customCellRasterizer rather than vector text */
+export const CUSTOM_RASTER_ASCII_IDS = new Set<string>([
+  'ascii-forensic-bitmap',
+  'ascii-keycap',
+  'ascii-specimen',
+  'ascii-forms-halftone'
+]);
+
+export function usesCustomAsciiRasterizer(id?: string): boolean {
+  return Boolean(id && CUSTOM_RASTER_ASCII_IDS.has(id));
+}
 
 export function isAsciiAlgorithmId(id: string): id is AsciiAlgorithmId {
   return ASCII_ALGORITHM_IDS.has(id);
@@ -440,6 +618,7 @@ export function registerAllAsciiAlgorithms(): void {
   registerAsciiAlgorithm('ascii-posterized', asciiPosterized);
   registerAsciiAlgorithm('ascii-gamma-weighted', asciiGammaWeighted);
   registerAsciiAlgorithm('ascii-edge-enhanced', asciiEdgeEnhanced);
+  registerAsciiAlgorithm('ascii-brightness-matched', asciiBrightnessMatched);
 
   // Family 2
   registerAsciiAlgorithm('ascii-bayer', asciiBayer);
@@ -462,4 +641,12 @@ export function registerAllAsciiAlgorithms(): void {
   registerAsciiAlgorithm('ascii-halftone-glyphs', asciiHalftoneGlyphs);
   registerAsciiAlgorithm('ascii-text-mosaic', asciiTextMosaic);
   registerAsciiAlgorithm('ascii-silhouette', asciiSilhouette);
+
+  // Family 5: GlyphForge Verbatim ASCII Modes
+  registerAsciiAlgorithm('ascii-forensic-bitmap', asciiForensicBitmap);
+  registerAsciiAlgorithm('ascii-keycap', asciiKeycap);
+  registerAsciiAlgorithm('ascii-studio-palette', asciiStudioPalette);
+  registerAsciiAlgorithm('ascii-specimen', asciiSpecimen);
+  registerAsciiAlgorithm('ascii-forms-halftone', asciiFormsHalftone);
+  registerAsciiAlgorithm('ascii-mixed-pools', asciiMixedPools);
 }

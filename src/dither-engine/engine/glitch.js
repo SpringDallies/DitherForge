@@ -1,6 +1,16 @@
 // Category: Glitch Effects (17 Algorithms)
 import { FastPaletteLUT, getLuminance } from './palette.js';
 
+let _glitchErrScratch = new Float32Array(0);
+function acquireGlitchScratch(len) {
+  if (_glitchErrScratch.length < len) {
+    _glitchErrScratch = new Float32Array(len);
+  }
+  const view = _glitchErrScratch.subarray(0, len);
+  view.fill(0);
+  return view;
+}
+
 // Helper for 1D horizontal diffusion
 function run1DHorizontalDiffusion(w, h, data, lut, controlsOrFn, arg6 = 1.0) {
   const maxErr = 128;
@@ -89,7 +99,7 @@ function run1DHorizontalDiffusion(w, h, data, lut, controlsOrFn, arg6 = 1.0) {
 
   if (lut.isTonalRamp) {
     const N = lut.paletteSize;
-    const nextScanlineErr = new Float32Array(w);
+    const nextScanlineErr = acquireGlitchScratch(w);
     for (let y = 0; y < h; y++) {
       let scanErr = 0;
       let emaMod = 0;
@@ -126,7 +136,7 @@ function run1DHorizontalDiffusion(w, h, data, lut, controlsOrFn, arg6 = 1.0) {
       }
     }
   } else {
-    const nextScanlineErr = new Float32Array(w * 3);
+    const nextScanlineErr = acquireGlitchScratch(w * 3);
     for (let y = 0; y < h; y++) {
       let scanErrR = 0, scanErrG = 0, scanErrB = 0;
       let emaMod = 0;
@@ -196,7 +206,7 @@ function run1DVerticalDiffusion(w, h, data, lut, controlsOrFn, arg6 = 1.0) {
     const out = new Uint8ClampedArray(data.length);
     if (lut.isTonalRamp) {
       const N = lut.paletteSize;
-      const errBuf = new Float32Array(w);
+      const errBuf = acquireGlitchScratch(w);
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
           const idx = (y * w + x) * 4;
@@ -211,7 +221,7 @@ function run1DVerticalDiffusion(w, h, data, lut, controlsOrFn, arg6 = 1.0) {
         }
       }
     } else {
-      const errBuf = new Float32Array(w * 3);
+      const errBuf = acquireGlitchScratch(w * 3);
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
           const idx = (y * w + x) * 4;
@@ -276,7 +286,7 @@ function run1DVerticalDiffusion(w, h, data, lut, controlsOrFn, arg6 = 1.0) {
 
   if (lut.isTonalRamp) {
     const N = lut.paletteSize;
-    const nextScanlineErr = new Float32Array(h);
+    const nextScanlineErr = acquireGlitchScratch(h);
     for (let x = 0; x < w; x++) {
       let scanErr = 0;
       let emaMod = 0;
@@ -313,7 +323,7 @@ function run1DVerticalDiffusion(w, h, data, lut, controlsOrFn, arg6 = 1.0) {
       }
     }
   } else {
-    const nextScanlineErr = new Float32Array(h * 3);
+    const nextScanlineErr = acquireGlitchScratch(h * 3);
     for (let x = 0; x < w; x++) {
       let scanErrR = 0, scanErrG = 0, scanErrB = 0;
       let emaMod = 0;
@@ -469,7 +479,7 @@ export function ditherAtkinsonVHS(w, h, data, palette, controls = {}) {
       shiftedData[dstIdx] = data[srcIdx];
       shiftedData[dstIdx + 1] = data[srcIdx + 1];
       shiftedData[dstIdx + 2] = data[srcIdx + 2];
-      shiftedData[dstIdx + 3] = data[srcIdx + 3];
+      shiftedData[dstIdx + 3] = data[dstIdx + 3];
     }
   }
 
@@ -479,15 +489,17 @@ export function ditherAtkinsonVHS(w, h, data, palette, controls = {}) {
   }, diffMult);
 }
 
-// Contrast Aware X/Y: Pattern Scale (controls.scale) drives contrast adaptation and pattern scale
+// Contrast Aware X/Y: Pattern Scale (controls.scale) and Line Scale (controls.lineScale) drive contrast adaptation
 export function ditherContrastAwareX(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const s = Math.max(0.05, controls.scale !== undefined ? Number(controls.scale) : 1.0);
-  const sensitivity = s * 5;
+  const lineScale = Math.max(0.5, controls.lineScale !== undefined ? Number(controls.lineScale) : 1.0);
+  const span = Math.max(1, Math.round(lineScale));
+  const sensitivity = s * (3.5 + lineScale * 1.5);
   const diffMult = controls.diffusionStrength !== undefined ? Number(controls.diffusionStrength) : 1.0;
   return run1DHorizontalDiffusion(w, h, data, lut, (x, y) => {
     const idx = (y * w + x) * 4;
-    const nextIdx = (y * w + Math.min(w - 1, x + 1)) * 4;
+    const nextIdx = (y * w + Math.min(w - 1, x + span)) * 4;
     const l1 = getLuminance(data[idx], data[idx + 1], data[idx + 2]);
     const l2 = getLuminance(data[nextIdx], data[nextIdx + 1], data[nextIdx + 2]);
     const edge = Math.abs(l1 - l2) / 255;
@@ -498,11 +510,13 @@ export function ditherContrastAwareX(w, h, data, palette, controls = {}) {
 export function ditherContrastAwareY(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const s = Math.max(0.05, controls.scale !== undefined ? Number(controls.scale) : 1.0);
-  const sensitivity = s * 5;
+  const lineScale = Math.max(0.5, controls.lineScale !== undefined ? Number(controls.lineScale) : 1.0);
+  const span = Math.max(1, Math.round(lineScale));
+  const sensitivity = s * (3.5 + lineScale * 1.5);
   const diffMult = controls.diffusionStrength !== undefined ? Number(controls.diffusionStrength) : 1.0;
   return run1DVerticalDiffusion(w, h, data, lut, (x, y) => {
     const idx = (y * w + x) * 4;
-    const nextIdx = (Math.min(h - 1, y + 1) * w + x) * 4;
+    const nextIdx = (Math.min(h - 1, y + span) * w + x) * 4;
     const l1 = getLuminance(data[idx], data[idx + 1], data[idx + 2]);
     const l2 = getLuminance(data[nextIdx], data[nextIdx + 1], data[nextIdx + 2]);
     const edge = Math.abs(l1 - l2) / 255;
@@ -581,11 +595,12 @@ export function ditherModulatedDiffuseY(w, h, data, palette, controls = {}) {
   });
 }
 
-// Ordered Modulation: Line Scale removed; Pattern Scale (controls.scale) controls wave and pattern scale
+// Ordered Modulation: Pattern Scale (controls.scale) and Line Scale (controls.lineScale) control wave and pattern scale
 export function ditherOrderedModulation(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const out = new Uint8ClampedArray(data.length);
   const s = Math.max(0.05, controls.scale !== undefined ? Number(controls.scale) : 1.0);
+  const lineScale = Math.max(0.5, controls.lineScale !== undefined ? Number(controls.lineScale) : 1.0);
   const bayer = [
      0.5/16,  8.5/16,  2.5/16, 10.5/16,
     12.5/16,  4.5/16, 14.5/16,  6.5/16,
@@ -593,13 +608,16 @@ export function ditherOrderedModulation(w, h, data, palette, controls = {}) {
     15.5/16,  7.5/16, 13.5/16,  5.5/16
   ];
 
+  const waveFreq = 0.25 / Math.max(0.5, lineScale * 0.5);
+  const waveAmp = Math.min(0.45, s * 0.15 * Math.min(2.5, Math.sqrt(lineScale)));
+
   for (let y = 0; y < h; y++) {
     const sy = Math.floor(y / s);
     for (let x = 0; x < w; x++) {
       const sx = Math.floor(x / s);
       const idx = (y * w + x) * 4;
       const b = bayer[(sy & 3) * 4 + (sx & 3)];
-      const wave = Math.sin((sx + sy) * 0.25) * Math.min(0.45, s * 0.15);
+      const wave = Math.sin((sx + sy) * waveFreq) * waveAmp;
       const thresh = Math.max(0.05, Math.min(0.95, b + wave));
 
       lut.inlinePairMatch(
@@ -616,16 +634,17 @@ export function ditherOrderedModulation(w, h, data, palette, controls = {}) {
   return out;
 }
 
-// Smooth Diffuse: Smoothness smooths scanlines and error carry; Pattern Scale scales grid
+// Smooth Diffuse: Smoothness smooths scanlines and error carry; Line Scale scales scanline bands
 export function ditherSmoothDiffuse(w, h, data, palette, controls = {}) {
   const lut = new FastPaletteLUT(palette, controls);
   const smoothness = controls.smoothness !== undefined
     ? Number(controls.smoothness)
     : (controls.smoothing !== undefined ? Number(controls.smoothing) : 5);
   const bleed = controls.bleed !== undefined ? Number(controls.bleed) : 0.65;
+  const lineScale = controls.lineScale !== undefined ? Math.max(1, Number(controls.lineScale)) : 1;
   return run1DHorizontalDiffusion(w, h, data, lut, {
     ...controls,
-    lineScale: 1,
+    lineScale,
     bleed,
     smoothing: smoothness,
     getModulation: (x, sy) => Math.sin((x + sy) * 0.15) * (smoothness * 0.04)

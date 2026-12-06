@@ -14,13 +14,52 @@ export * from './outline';
 export * from './solarize';
 export * from './blueprint';
 
+import {
+  thermalVisionEffect,
+  petrolSheenEffect,
+  heatTintEffect,
+  edgeGlowEffect,
+  kaleidoscopeMirrorEffect
+} from './glyphforgeColor';
+import {
+  anaglyphEffect,
+  chromeEffect,
+  duotoneGfEffect,
+  gradientMapGfEffect,
+  posterizeGfEffect,
+  thinFilmEffect,
+  warholEffect,
+  thresholdGfEffect
+} from './glyphforgeColorMore';
+import {
+  moltenEffect,
+  blueprintGfEffect,
+  beaconEffect
+} from './glyphforgeShadersColor';
+
 export const colorEffects: EffectDescriptor[] = [
   splitToningEffect,
   filmFadeEffect,
   posterizeEffect,
   outlineEffect,
   solarizeEffect,
-  blueprintEffect
+  blueprintEffect,
+  thermalVisionEffect,
+  petrolSheenEffect,
+  heatTintEffect,
+  edgeGlowEffect,
+  kaleidoscopeMirrorEffect,
+  anaglyphEffect,
+  chromeEffect,
+  duotoneGfEffect,
+  gradientMapGfEffect,
+  posterizeGfEffect,
+  thinFilmEffect,
+  warholEffect,
+  thresholdGfEffect,
+  moltenEffect,
+  blueprintGfEffect,
+  beaconEffect
 ];
 
 export {

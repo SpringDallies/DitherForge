@@ -1,5 +1,7 @@
 import { ALGORITHM_REGISTRY } from '../dither-engine/algorithms.js';
 import { LEGACY_ALGORITHM_REGISTRY } from '../algorithms/legacy';
+import { GLYPHFORGE_ALGORITHM_REGISTRY } from '../algorithms/glyphforge';
+import { CUSTOM_ALGORITHM_REGISTRY } from '../algorithms/custom';
 import { BUILTIN_PALETTES } from '../dither-engine/palettes.js';
 import { applyTweaksFast } from '../utils/fastTweaks';
 import {
@@ -25,7 +27,7 @@ import {
  * Never mutates the frozen ALGORITHM_REGISTRY array.
  */
 export function getCombinedAlgorithmRegistry(): any[] {
-  return [...ALGORITHM_REGISTRY, ...LEGACY_ALGORITHM_REGISTRY, ...ASCII_ALGORITHM_REGISTRY];
+  return [...ALGORITHM_REGISTRY, ...LEGACY_ALGORITHM_REGISTRY, ...GLYPHFORGE_ALGORITHM_REGISTRY, ...CUSTOM_ALGORITHM_REGISTRY, ...ASCII_ALGORITHM_REGISTRY];
 }
 
 export function findCombinedAlgorithm(id: string): any {

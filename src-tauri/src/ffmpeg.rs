@@ -864,60 +864,16 @@ pub fn export_video_native_ffmpeg(
     }
 
     let fmt = request.format.to_lowercase();
-    match fmt.as_str() {
-        "mp4" => {
-            enc_cmd.args([
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "20",
-            ]);
-            if has_audio {
-                enc_cmd.args(["-c:a", "aac", "-b:a", "192k"]);
-            }
-        }
-        "webm" => {
-            enc_cmd.args([
-                "-c:v",
-                "libvpx-vp9",
-                "-pix_fmt",
-                "yuv420p",
-                "-crf",
-                "30",
-                "-b:v",
-                "0",
-                "-cpu-used",
-                "4",
-                "-row-mt",
-                "1",
-            ]);
-            if has_audio {
-                enc_cmd.args(["-c:a", "libopus", "-b:a", "128k"]);
-            }
-        }
-        "mov" => {
-            enc_cmd.args([
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "18",
-            ]);
-            if has_audio {
-                enc_cmd.args(["-c:a", "aac", "-b:a", "256k"]);
-            }
-        }
-        _ => {
-            enc_cmd.args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast"]);
-        }
-    }
+    let h264_crf = if fmt == "mov" { "18" } else { "20" };
+    let audio_br = if fmt == "mov" { "256k" } else { "192k" };
+    push_video_codec_args(
+        &mut enc_cmd,
+        &ffmpeg_bin,
+        fmt.as_str(),
+        h264_crf,
+        audio_br,
+        has_audio,
+    );
 
     enc_cmd.arg(&request.output_path);
     enc_cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
@@ -925,7 +881,7 @@ pub fn export_video_native_ffmpeg(
     let mut encoder_child = enc_cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn FFmpeg encoder: {}", e))?;
-    let mut encoder_stdin = encoder_child
+    let encoder_stdin = encoder_child
         .stdin
         .take()
         .ok_or_else(|| "Failed to open FFmpeg encoder stdin".to_string())?;
@@ -1025,66 +981,136 @@ pub fn export_video_native_ffmpeg(
     }
 
     let mut actual_frames = 0u64;
+    let has_frame_echo = request
+        .header
+        .effect_stack
+        .iter()
+        .any(|e| e.enabled && e.canonical_id() == "frame_echo")
+        || request.frames_headers.as_ref().map_or(false, |fh| {
+            fh.iter().any(|h| {
+                h.effect_stack
+                    .iter()
+                    .any(|e| e.enabled && e.canonical_id() == "frame_echo")
+            })
+        });
+    let batch_size: usize = if has_frame_echo { 1 } else { 8 };
+    let mut last_progress_emit = Instant::now() - std::time::Duration::from_millis(100);
+    let mut encoder_writer = std::io::BufWriter::with_capacity(1024 * 1024, encoder_stdin);
 
     let loop_result: Result<(), String> = (|| {
-        for frame_idx in 0..total_frames {
+        use rayon::prelude::*;
+
+        let mut next_frame_idx = 0u64;
+        let mut decoder_eof = false;
+        while next_frame_idx < total_frames && !decoder_eof {
             if NATIVE_EXPORT_CANCELLED.load(Ordering::SeqCst) {
                 return Err("Video export cancelled by user".to_string());
             }
-            if let Some(ref mut reader) = decoder_reader {
-                if let Err(e) = reader.read_exact(&mut frame_buf) {
-                    if frame_idx > 0 {
-                        break;
-                    }
-                    return Err(format!("Failed to read frame {} from decoder: {e}", frame_idx));
+
+            let mut jobs: Vec<(u64, crate::BinaryProcessHeader, Vec<u8>)> =
+                Vec::with_capacity(batch_size);
+
+            for _ in 0..batch_size {
+                if next_frame_idx >= total_frames {
+                    break;
                 }
-            } else if let Some(ref src_img) = source_image {
-                // Still-to-video: source image already resized to exact dimensions above
-                frame_buf.copy_from_slice(src_img.as_raw());
-            }
-            // else: frame_buf stays zeros (shouldn't happen if source_image is set)
+                if NATIVE_EXPORT_CANCELLED.load(Ordering::SeqCst) {
+                    return Err("Video export cancelled by user".to_string());
+                }
 
-            let mut frame_header = match request.frames_headers.as_ref() {
-                Some(fh) if (frame_idx as usize) < fh.len() => fh[frame_idx as usize].clone(),
-                _ => request.header.clone(),
+                if let Some(ref mut reader) = decoder_reader {
+                    if let Err(e) = reader.read_exact(&mut frame_buf) {
+                        if next_frame_idx > 0 {
+                            decoder_eof = true;
+                            break;
+                        }
+                        return Err(format!(
+                            "Failed to read frame {} from decoder: {e}",
+                            next_frame_idx
+                        ));
+                    }
+                } else if let Some(ref src_img) = source_image {
+                    frame_buf.copy_from_slice(src_img.as_raw());
+                }
+
+                let mut frame_header = match request.frames_headers.as_ref() {
+                    Some(fh) if (next_frame_idx as usize) < fh.len() => {
+                        fh[next_frame_idx as usize].clone()
+                    }
+                    _ => request.header.clone(),
+                };
+                frame_header.temporal_seed = Some(next_frame_idx as u32);
+                for eff in &mut frame_header.effect_stack {
+                    eff.offset_seed(next_frame_idx as u32);
+                }
+
+                jobs.push((next_frame_idx, frame_header, frame_buf.clone()));
+                next_frame_idx += 1;
+            }
+
+            if jobs.is_empty() {
+                break;
+            }
+
+            let processed_batch: Vec<(u64, Vec<u8>)> = if jobs.len() == 1 {
+                let (idx, hdr, buf) = jobs.into_iter().next().unwrap();
+                let out = crate::execute_binary_frame(&hdr, &buf)?;
+                vec![(idx, out)]
+            } else {
+                jobs.into_par_iter()
+                    .map(|(idx, hdr, buf)| {
+                        crate::execute_binary_frame(&hdr, &buf).map(|out| (idx, out))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?
             };
-            frame_header.temporal_seed = Some(frame_idx as u32);
-            // Offset post-effect seeds per frame so film_grain, scanlines, vhs_tracking,
-            // gate_weave, exposure_flicker, glitch_slices etc. animate during export
-            for eff in &mut frame_header.effect_stack {
-                eff.offset_seed(frame_idx as u32);
+
+            for (frame_idx, processed_frame) in processed_batch {
+                if NATIVE_EXPORT_CANCELLED.load(Ordering::SeqCst) {
+                    return Err("Video export cancelled by user".to_string());
+                }
+                encoder_writer.write_all(&processed_frame).map_err(|e| {
+                    format!(
+                        "Failed to write frame {} to encoder stdin: {}",
+                        frame_idx, e
+                    )
+                })?;
+                actual_frames += 1;
             }
 
-            // Execute unified Rust image processing pipeline
-            let processed_frame = crate::execute_binary_frame(&frame_header, &frame_buf)?;
-
-            // Pipe processed raw RGBA frame to FFmpeg encoder stdin
-            encoder_stdin
-                .write_all(&processed_frame)
-                .map_err(|e| format!("Failed to write frame {} to encoder stdin: {}", frame_idx, e))?;
-
-            actual_frames += 1;
-
-            // Emit non-blocking progress to UI every 5 frames
-            if frame_idx % 5 == 0 || frame_idx == total_frames - 1 {
+            if last_progress_emit.elapsed().as_millis() >= 66 || actual_frames >= total_frames {
+                last_progress_emit = Instant::now();
                 if let Some(ref win) = window {
+                    let pct = ((actual_frames as f32) / (total_frames as f32)).min(1.0);
                     let _ = win.emit(
                         "video-export-progress",
                         VideoExportProgress {
-                            current_frame: frame_idx + 1,
+                            current_frame: actual_frames,
                             total_frames,
-                            percent: ((frame_idx + 1) as f32) / (total_frames as f32),
+                            percent: pct,
+                            fps: target_fps,
+                        },
+                    );
+                    let _ = win.emit(
+                        "export:progress",
+                        ExportPhaseProgress {
+                            phase: "encoding",
+                            current_frame: actual_frames,
+                            total_frames,
+                            percent: pct,
                             fps: target_fps,
                         },
                     );
                 }
             }
         }
+        encoder_writer
+            .flush()
+            .map_err(|e| format!("Failed to flush encoder stdin: {e}"))?;
         Ok(())
     })();
 
     // Always close encoder stdin before waiting or cleaning up
-    drop(encoder_stdin);
+    drop(encoder_writer);
 
     if let Err(err) = loop_result {
         drop(encoder_guard); // Kills and waits on encoder_child
@@ -1127,6 +1153,126 @@ pub fn export_video_native_ffmpeg(
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportPhaseProgress {
+    pub phase: &'static str,
+    #[serde(rename = "currentFrame")]
+    pub current_frame: u64,
+    #[serde(rename = "totalFrames")]
+    pub total_frames: u64,
+    pub percent: f32,
+    pub fps: f64,
+}
+
+static HW_H264_ENCODER: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+
+fn detect_hw_h264_encoder(ffmpeg_bin: &Path) -> Option<&'static str> {
+    *HW_H264_ENCODER.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        let candidates: &[&str] = &["h264_videotoolbox"];
+        #[cfg(target_os = "windows")]
+        let candidates: &[&str] = &["h264_nvenc", "h264_amf", "h264_qsv"];
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        let candidates: &[&str] = &["h264_nvenc", "h264_vaapi", "h264_qsv"];
+
+        for &codec in candidates {
+            let mut cmd = create_command(ffmpeg_bin);
+            cmd.args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x64:d=0.04:r=25",
+                "-frames:v",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:v",
+                codec,
+                "-f",
+                "null",
+                "-",
+            ]);
+            if let Ok(out) = cmd.output() {
+                if out.status.success() {
+                    return Some(codec);
+                }
+            }
+        }
+        None
+    })
+}
+
+fn push_video_codec_args(
+    enc_cmd: &mut Command,
+    ffmpeg_bin: &Path,
+    fmt: &str,
+    h264_crf: &str,
+    audio_bitrate: &str,
+    has_audio: bool,
+) {
+    match fmt {
+        "webm" => {
+            enc_cmd.args([
+                "-c:v",
+                "libvpx-vp9",
+                "-pix_fmt",
+                "yuv420p",
+                "-crf",
+                "30",
+                "-b:v",
+                "0",
+                "-cpu-used",
+                "4",
+                "-row-mt",
+                "1",
+            ]);
+            if has_audio {
+                enc_cmd.args(["-c:a", "libopus", "-b:a", "128k"]);
+            }
+        }
+        _ => {
+            if let Some(hw) = detect_hw_h264_encoder(ffmpeg_bin) {
+                match hw {
+                    "h264_nvenc" => {
+                        enc_cmd.args([
+                            "-c:v",
+                            "h264_nvenc",
+                            "-pix_fmt",
+                            "yuv420p",
+                            "-preset",
+                            "p4",
+                            "-cq",
+                            h264_crf,
+                        ]);
+                    }
+                    "h264_videotoolbox" => {
+                        enc_cmd.args(["-c:v", "h264_videotoolbox", "-pix_fmt", "yuv420p"]);
+                    }
+                    _ => {
+                        enc_cmd.args(["-c:v", hw, "-pix_fmt", "yuv420p"]);
+                    }
+                }
+            } else {
+                enc_cmd.args([
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-preset",
+                    "fast",
+                    "-crf",
+                    h264_crf,
+                ]);
+            }
+            if has_audio {
+                enc_cmd.args(["-c:a", "aac", "-b:a", audio_bitrate]);
+            }
+        }
+    }
+}
+
 /// Initializes a streaming FFmpeg video encoding session.
 pub fn start_ffmpeg_stream(
     output_path: String,
@@ -1164,29 +1310,9 @@ pub fn start_ffmpeg_stream(
     }
 
     let fmt = format.to_lowercase();
-    match fmt.as_str() {
-        "mp4" => {
-            enc_cmd.args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "20"]);
-            if has_audio {
-                enc_cmd.args(["-c:a", "aac", "-b:a", "192k"]);
-            }
-        }
-        "webm" => {
-            enc_cmd.args(["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-crf", "30", "-b:v", "0", "-cpu-used", "4", "-row-mt", "1"]);
-            if has_audio {
-                enc_cmd.args(["-c:a", "libopus", "-b:a", "128k"]);
-            }
-        }
-        "mov" => {
-            enc_cmd.args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "18"]);
-            if has_audio {
-                enc_cmd.args(["-c:a", "aac", "-b:a", "256k"]);
-            }
-        }
-        _ => {
-            enc_cmd.args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast"]);
-        }
-    }
+    let h264_crf = if fmt == "mov" { "18" } else { "20" };
+    let audio_br = if fmt == "mov" { "256k" } else { "192k" };
+    push_video_codec_args(&mut enc_cmd, &ffmpeg_bin, fmt.as_str(), h264_crf, audio_br, has_audio);
 
     enc_cmd.arg(&output_path);
     enc_cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());

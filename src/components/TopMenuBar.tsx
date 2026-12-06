@@ -4,6 +4,7 @@ import { useAppStore } from '../state/useAppStore';
 import { ExportModal } from './dialogs/ExportModal';
 import { BatchProcessingModal } from './dialogs/BatchProcessingModal';
 import { SaveProjectModal } from './dialogs/SaveProjectModal';
+import { ColourForgeModal } from './dialogs/ColourForgeModal';
 import { UI_SKINS, getStoredSettings, saveStoredSettings, withUiSkinDefaults } from './dialogs/SettingsDialog';
 import { Tooltip } from './common/Tooltip';
 // @ts-ignore
@@ -24,7 +25,8 @@ import {
   Undo,
   Redo,
   Save,
-  Layers
+  Layers,
+  Palette
 } from 'lucide-react';
 
 interface TopMenuBarProps {
@@ -60,6 +62,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({ onOpenSettings }) => {
   const [activeSkin, setActiveSkin] = useState<string>(() => getStoredSettings().uiSkin || 'default');
   const [isBatchOpen, setIsBatchOpen] = useState<boolean>(false);
   const [isSaveProjectOpen, setIsSaveProjectOpen] = useState<boolean>(false);
+  const [isColourForgeOpen, setIsColourForgeOpen] = useState<boolean>(false);
   const isExportOpen = useAppStore((state) => state.isExportOpen);
   const setIsExportOpen = useAppStore((state) => state.setIsExportOpen);
 
@@ -361,6 +364,9 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({ onOpenSettings }) => {
                 <button className="dropdown-menu-item" onClick={() => { setIsBatchOpen(true); setActiveMenu(null); }}>
                   <Layers size={13} /><span>Batch Processing…</span>
                 </button>
+                <button className="dropdown-menu-item" onClick={() => { setIsColourForgeOpen(true); setActiveMenu(null); }}>
+                  <Palette size={13} /><span>ColourForge (Palette Studio)…</span>
+                </button>
                 <div className="dropdown-divider" />
                 <button className="dropdown-menu-item" onClick={() => { clearImage(); setActiveMenu(null); }}>
                   <span>Close Image</span>
@@ -607,6 +613,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({ onOpenSettings }) => {
       <ExportModal isOpen={isExportOpen} onClose={() => setIsExportOpen(false)} />
       <BatchProcessingModal isOpen={isBatchOpen} onClose={() => setIsBatchOpen(false)} />
       <SaveProjectModal isOpen={isSaveProjectOpen} onClose={() => setIsSaveProjectOpen(false)} />
+      <ColourForgeModal isOpen={isColourForgeOpen} onClose={() => setIsColourForgeOpen(false)} />
     </header>
   );
 };

@@ -1,14 +1,20 @@
 // Category: Basic (2 Algorithms)
 import { FastPaletteLUT } from './palette.js';
 
+let _basicShiftedScratch = new Uint8ClampedArray(0);
+let _basicErrRingScratch = new Float32Array(0);
+
 export function ditherColorSeparation(width, height, data, palette, controls = {}) {
-  const lut = new FastPaletteLUT(palette);
+  const lut = new FastPaletteLUT(palette, controls);
   const out = new Uint8ClampedArray(data.length);
   const scale = controls.scale !== undefined ? Number(controls.scale) : 1;
   const offset = Math.max(1, Math.floor(scale * 3));
 
-  // Chromatic channel displacement
-  const shifted = new Uint8ClampedArray(data.length);
+  // Chromatic channel displacement (reusing scratch buffer to eliminate per-frame allocations)
+  if (_basicShiftedScratch.length < data.length) {
+    _basicShiftedScratch = new Uint8ClampedArray(data.length);
+  }
+  const shifted = _basicShiftedScratch.subarray(0, data.length);
   for (let y = 0; y < height; y++) {
     const rowOffset = y * width * 4;
     for (let x = 0; x < width; x++) {
@@ -23,7 +29,12 @@ export function ditherColorSeparation(width, height, data, palette, controls = {
   }
 
   // Error diffusion across separated color channels with clamped error
-  const errRing = new Float32Array(2 * width * 3);
+  const ringLen = 2 * width * 3;
+  if (_basicErrRingScratch.length < ringLen) {
+    _basicErrRingScratch = new Float32Array(ringLen);
+  }
+  const errRing = _basicErrRingScratch.subarray(0, ringLen);
+  errRing.fill(0);
   const maxErr = 128;
 
   for (let y = 0; y < height; y++) {

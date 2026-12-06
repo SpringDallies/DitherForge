@@ -132,8 +132,8 @@ export function applyPattern(
           patVal = (sx + sy) % 4 === 0 ? 0.8 : 0.2;
           break;
         case 'concentric_diamond': {
-          const dx = Math.abs((sx % 8) - 4);
-          const dy = Math.abs((sy % 8) - 4);
+          const dx = Math.abs((((sx % 8) + 8) % 8) - 4);
+          const dy = Math.abs((((sy % 8) + 8) % 8) - 4);
           patVal = (dx + dy) / 8.0;
           break;
         }

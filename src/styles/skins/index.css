@@ -17,6 +17,30 @@
 
 @import './terminal.css';
 
+/* Optional shape-shifting checkbox styling when enabled in Settings */
+:root[data-shape-checkboxes="true"] .toggle-square,
+:root[data-shape-checkboxes="true"] .replica-effect-checkbox,
+:root[data-shape-checkboxes="true"] .palette-options-checkbox {
+  border-radius: 2px;
+  clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%);
+  transition: clip-path 220ms ease, transform 220ms ease, background-color 150ms ease, border-radius 220ms ease;
+}
+
+:root[data-shape-checkboxes="true"] .replica-effect-item:nth-child(3n) .replica-effect-checkbox {
+  clip-path: polygon(28% 0%, 72% 0%, 100% 28%, 100% 72%, 72% 100%, 28% 100%, 0% 72%, 0% 28%);
+}
+
+:root[data-shape-checkboxes="true"] .replica-effect-item:nth-child(3n + 1) .replica-effect-checkbox {
+  clip-path: circle(50% at 50% 50%);
+}
+
+:root[data-shape-checkboxes="true"] .toggle-square.enabled,
+:root[data-shape-checkboxes="true"] .replica-effect-checkbox.checked,
+:root[data-shape-checkboxes="true"] .palette-options-checkbox.checked {
+  clip-path: polygon(50% 0%, 63% 34%, 100% 38%, 71% 61%, 82% 98%, 50% 78%, 18% 98%, 29% 61%, 0% 38%, 37% 34%);
+  transform: scale(1.06) rotate(6deg);
+}
+
 :root {
   /* Structural Layout Tokens (overridable by any UI skin) */
   --df-topbar-height: 44px;

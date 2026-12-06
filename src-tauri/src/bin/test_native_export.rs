@@ -7,10 +7,7 @@ use image::{
 use std::collections::HashMap;
 use std::io::Cursor;
 
-use ditherforge::{
-    algorithms, effects, engine, palette,
-    apply_raw_pre_adjustments, execute_binary_frame, validate_image_dimensions, BinaryProcessHeader,
-};
+use ditherforge::{effects, execute_binary_frame, validate_image_dimensions, BinaryProcessHeader};
 
 fn execute_animation_batch(
     frame_count: usize,

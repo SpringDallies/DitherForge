@@ -519,5 +519,10 @@ export function renderAsciiFrame(
     pixelEffectsHandler(target, width, height, grid, settings, ctx);
   }
 
+  // Strip non-cloneable closure before returning grid across Worker/cache boundaries
+  if ('customCellRasterizer' in grid) {
+    delete grid.customCellRasterizer;
+  }
+
   return { grid, rgba: target, width, height };
 }

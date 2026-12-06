@@ -12,6 +12,23 @@ import { lightLeaksEffect } from './lightLeaks';
 import { gateWeaveEffect } from './gateWeave';
 import { exposureFlickerEffect } from './exposureFlicker';
 import { lensGhostEffect } from './lensGhost';
+import { flutedGlassEffect, glassOrbEffect, frostedGlassEffect, radialBlurEffect } from './glyphforgeGlass';
+import {
+  liquidGlassEffect,
+  vitrineEffect,
+  shatterEffect,
+  lensRefractEffect
+} from './glyphforgeLiquidGlass';
+import {
+  lightwindEffect,
+  lofiEffect,
+  warpBloomEffect,
+  tiltShiftEffect,
+  gaussianBlurGfEffect,
+  motionBlurEffect,
+  dreamdustEffect,
+  progressiveBlurEffect
+} from './glyphforgeOpticsBlur';
 
 export const filmEffects: EffectDescriptor[] = [
   lensAberrationEffect,
@@ -26,7 +43,23 @@ export const filmEffects: EffectDescriptor[] = [
   lightLeaksEffect,
   gateWeaveEffect,
   exposureFlickerEffect,
-  lensGhostEffect
+  lensGhostEffect,
+  flutedGlassEffect,
+  glassOrbEffect,
+  frostedGlassEffect,
+  radialBlurEffect,
+  liquidGlassEffect,
+  vitrineEffect,
+  shatterEffect,
+  lensRefractEffect,
+  lightwindEffect,
+  lofiEffect,
+  warpBloomEffect,
+  tiltShiftEffect,
+  gaussianBlurGfEffect,
+  motionBlurEffect,
+  dreamdustEffect,
+  progressiveBlurEffect
 ];
 
 export {
@@ -42,5 +75,21 @@ export {
   lightLeaksEffect,
   gateWeaveEffect,
   exposureFlickerEffect,
-  lensGhostEffect
+  lensGhostEffect,
+  flutedGlassEffect,
+  glassOrbEffect,
+  frostedGlassEffect,
+  radialBlurEffect,
+  liquidGlassEffect,
+  vitrineEffect,
+  shatterEffect,
+  lensRefractEffect,
+  lightwindEffect,
+  lofiEffect,
+  warpBloomEffect,
+  tiltShiftEffect,
+  gaussianBlurGfEffect,
+  motionBlurEffect,
+  dreamdustEffect,
+  progressiveBlurEffect
 };

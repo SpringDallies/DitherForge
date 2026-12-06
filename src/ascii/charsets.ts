@@ -540,6 +540,147 @@ export const BUILTIN_ASCII_CHARSETS: AsciiCharsetDefinition[] = [
     description: 'PCB trace segments and heavy junction nodes.',
     compatibilityNotes: 'U+2500–257F; high monospace support.',
     builtin: true
+  },
+  // GlyphForge Built-in Character Sets & Style Pools (sparse-to-dense ordered)
+  {
+    id: 'gf_standard',
+    name: 'GlyphForge Standard',
+    category: 'classic_ascii',
+    chars: ' .:;=-+xX80S#@',
+    ordering: 'sparse-to-dense',
+    description: 'Default GlyphForge 14-step ASCII density ramp (@#S08Xx+=-;:. ).',
+    compatibilityNotes: '100% 7-bit ASCII; crisp on dark or blurred backgrounds.',
+    builtin: true
+  },
+  {
+    id: 'gf_ink',
+    name: 'GlyphForge Ink',
+    category: 'classic_ascii',
+    chars: ' .:~+*?#%$&@',
+    ordering: 'sparse-to-dense',
+    description: 'High-ink 12-step ASCII print ramp.',
+    compatibilityNotes: '100% 7-bit ASCII.',
+    builtin: true
+  },
+  {
+    id: 'gf_forensic',
+    name: 'Forensic Bitmap Ramp',
+    category: 'classic_ascii',
+    chars: ' .:-=+*#@',
+    ordering: 'sparse-to-dense',
+    description: 'Exact 9-step 5x5 hardware bitmap ramp used by Forensics mode.',
+    compatibilityNotes: '100% 7-bit ASCII.',
+    builtin: true
+  },
+  {
+    id: 'gf_bars',
+    name: 'GlyphForge Vertical Bars',
+    category: 'blocks_shades',
+    chars: ' ▁▂▃▄▅▆▇█',
+    ordering: 'sparse-to-dense',
+    description: 'Equalizer-style rising vertical bar blocks.',
+    compatibilityNotes: 'Unicode Block Elements.',
+    builtin: true
+  },
+  {
+    id: 'gf_quadrants',
+    name: 'GlyphForge Quadrants',
+    category: 'blocks_shades',
+    chars: ' ▝▘▞▚▜▟▙▛█',
+    ordering: 'sparse-to-dense',
+    description: 'GlyphForge quadrant block density sequence.',
+    compatibilityNotes: 'Unicode Block Elements.',
+    builtin: true
+  },
+  {
+    id: 'gf_numeric',
+    name: 'GlyphForge Numeric',
+    category: 'numbers',
+    chars: ' .1723549608',
+    ordering: 'sparse-to-dense',
+    description: 'Optical ink-weighted digit ramp.',
+    compatibilityNotes: '100% 7-bit ASCII.',
+    builtin: true
+  },
+  {
+    id: 'gf_hacker',
+    name: 'GlyphForge Hacker',
+    category: 'numbers',
+    chars: ' .-+*xX01#@',
+    ordering: 'sparse-to-dense',
+    description: 'Binary-accented cyberpunk ASCII ramp.',
+    compatibilityNotes: '100% 7-bit ASCII.',
+    builtin: true
+  },
+  {
+    id: 'gf_alpha',
+    name: 'GlyphForge Alpha',
+    category: 'classic_ascii',
+    chars: ' .:rcvwQOKXAHBMW',
+    ordering: 'sparse-to-dense',
+    description: 'All-letter optical weight density ramp.',
+    compatibilityNotes: '100% 7-bit ASCII.',
+    builtin: true
+  },
+  {
+    id: 'gf_math',
+    name: 'GlyphForge Math',
+    category: 'symbols',
+    chars: ' .·+÷×ΩΨΔΣ#',
+    ordering: 'sparse-to-dense',
+    description: 'Mathematical & Greek operator ramp.',
+    compatibilityNotes: 'Greek + Math Unicode.',
+    builtin: true
+  },
+  {
+    id: 'gf_katakana',
+    name: 'GlyphForge Katakana',
+    category: 'languages',
+    chars: ' ･ｰﾒｹﾏﾃﾎｱﾘｵﾜｻﾆﾓﾅｼｳﾂﾋﾐﾊ',
+    ordering: 'sparse-to-dense',
+    description: 'Halfwidth Katakana terminal matrix ramp.',
+    compatibilityNotes: 'Halfwidth Katakana.',
+    builtin: true
+  },
+  {
+    id: 'gf_lines_pool',
+    name: 'Style Pool: Vertical Lines',
+    category: 'blocks_shades',
+    chars: ' ▏▎▍▌',
+    ordering: 'sparse-to-dense',
+    description: 'GlyphForge Lines pool (▌▍▎▏).',
+    compatibilityNotes: 'Unicode Block Elements.',
+    builtin: true
+  },
+  {
+    id: 'gf_diagonal_pool',
+    name: 'Style Pool: Diagonals',
+    category: 'directional',
+    chars: ' ⋱\\⟍╲╳',
+    ordering: 'sparse-to-dense',
+    description: 'GlyphForge Diagonal style pool.',
+    compatibilityNotes: 'Unicode Math/Box Slashes.',
+    builtin: true
+  },
+  {
+    id: 'gf_cross_pool',
+    name: 'Style Pool: Crosses',
+    category: 'symbols',
+    chars: ' ×+┼╋',
+    ordering: 'sparse-to-dense',
+    description: 'GlyphForge Cross style pool.',
+    compatibilityNotes: 'Unicode Box Drawing.',
+    builtin: true
+  },
+  {
+    id: 'gf_diamond_pool',
+    name: 'Style Pool: Diamonds',
+    category: 'geometric',
+    chars: ' ⋄◇◆⬥',
+    ordering: 'sparse-to-dense',
+    description: 'GlyphForge Diamond style pool.',
+    compatibilityNotes: 'Unicode Geometric Shapes.',
+    builtin: true
   }
 ];
 

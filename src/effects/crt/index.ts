@@ -10,6 +10,13 @@ import { scanlineJitterEffect } from './scanlineJitter';
 import { interlaceCombingEffect } from './interlaceCombing';
 import { phosphorBloomEffect } from './phosphorBloom';
 import { headSwitchingNoiseEffect } from './headSwitchingNoise';
+import { ledMatrixPanelEffect } from './ledMatrixPanel';
+import {
+  crtScreenEffect,
+  scanlineGfEffect,
+  neonGridEffect,
+  schematicEffect
+} from './glyphforgeCrt';
 
 export const crtEffects: EffectDescriptor[] = [
   glowEffect,
@@ -22,7 +29,12 @@ export const crtEffects: EffectDescriptor[] = [
   scanlineJitterEffect,
   interlaceCombingEffect,
   phosphorBloomEffect,
-  headSwitchingNoiseEffect
+  headSwitchingNoiseEffect,
+  ledMatrixPanelEffect,
+  crtScreenEffect,
+  scanlineGfEffect,
+  neonGridEffect,
+  schematicEffect
 ];
 
 export {
@@ -36,5 +48,10 @@ export {
   scanlineJitterEffect,
   interlaceCombingEffect,
   phosphorBloomEffect,
-  headSwitchingNoiseEffect
+  headSwitchingNoiseEffect,
+  ledMatrixPanelEffect,
+  crtScreenEffect,
+  scanlineGfEffect,
+  neonGridEffect,
+  schematicEffect
 };

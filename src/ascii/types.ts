@@ -6,6 +6,7 @@ export type AsciiAlgorithmId =
   | 'ascii-inverted-ramp'
   | 'ascii-adaptive-density'
   | 'ascii-local-contrast'
+  | 'ascii-brightness-matched'
   | 'ascii-threshold'
   | 'ascii-posterized'
   | 'ascii-gamma-weighted'
@@ -28,7 +29,14 @@ export type AsciiAlgorithmId =
   | 'ascii-contour-outline'
   | 'ascii-halftone-glyphs'
   | 'ascii-text-mosaic'
-  | 'ascii-silhouette';
+  | 'ascii-silhouette'
+  // Family 5 / GlyphForge Verbatim ASCII Modes
+  | 'ascii-forensic-bitmap'
+  | 'ascii-keycap'
+  | 'ascii-studio-palette'
+  | 'ascii-specimen'
+  | 'ascii-forms-halftone'
+  | 'ascii-mixed-pools';
 
 export type AsciiCharsetCategory =
   | 'classic_ascii'
@@ -88,6 +96,7 @@ export type AsciiInjectMode = 'append' | 'prepend' | 'interleave' | 'replace';
 
 export type AsciiEffectId =
   | 'ascii_glyph_glow'
+  | 'ascii_neo_glow'
   | 'ascii_glyph_sweep'
   | 'ascii_char_glitch'
   | 'ascii_glyph_displacement'
@@ -110,7 +119,7 @@ export interface AsciiEffectConfig {
 export interface AsciiAlgorithmControlMeta {
   id: string;
   label: string;
-  type: 'slider' | 'toggle' | 'dropdown' | 'text';
+  type: 'slider' | 'toggle' | 'dropdown' | 'text' | 'color';
   min?: number;
   max?: number;
   step?: number;
@@ -205,7 +214,7 @@ export interface AsciiSettings {
 
 export const DEFAULT_ASCII_SETTINGS: AsciiSettings = {
   algorithmId: 'ascii-classic-ramp',
-  charsetId: 'classic_standard',
+  charsetId: 'gf_standard',
   customCharsetChars: '',
   characterDepth: 16,
   characterOffset: 0,
@@ -215,14 +224,14 @@ export const DEFAULT_ASCII_SETTINGS: AsciiSettings = {
   autoCalibrateOrder: false,
   fontFamily: '"JetBrains Mono Variable", "JetBrains Mono", "Fira Code", monospace',
   fontWeight: 500,
-  cellWidth: 8,
-  cellHeight: 14,
+  cellWidth: 7,
+  cellHeight: 11,
   cellSpacing: 0,
   aspectRatio: 1.0,
   glyphScale: 1.0,
   glyphAlign: 'center',
   brightness: 0,
-  contrast: 0,
+  contrast: 0.15,
   gamma: 1.0,
   exposure: 0,
   blackPoint: 0,
@@ -235,16 +244,16 @@ export const DEFAULT_ASCII_SETTINGS: AsciiSettings = {
   samplingQuality: 'box',
   smoothing: 0,
   sharpening: 0,
-  colorMode: 'monochrome',
-  blendMode: 'bleed',
-  foregroundColor: '#e6edf3',
+  colorMode: 'source',
+  blendMode: 'normal',
+  foregroundColor: '#ffffff',
   foregroundOpacity: 1.0,
   colorQuantization: 0,
   preserveAlpha: true,
   backgroundMode: 'original',
-  backgroundColor: '#0d0e11',
+  backgroundColor: '#000000',
   backgroundOpacity: 1.0,
-  backgroundBlur: 10,
+  backgroundBlur: 0,
   densityCalibration: true,
   clipping: false,
   algoParams: {},
@@ -309,6 +318,16 @@ export interface AsciiGridFrame {
   offsetY: Int8Array;
   /** Per-cell highlight boost in [0, 2] (e.g., Glyph Sweep / Density Pulse). */
   highlight: Float32Array;
+  /** Optional custom per-cell pixel rasterizer hook (for bitmap/keycap/specimen/forms modes). */
+  customCellRasterizer?: (
+    outRgba: Uint8ClampedArray,
+    width: number,
+    height: number,
+    grid: AsciiGridFrame,
+    settings: AsciiSettings,
+    sourceRgba: Uint8ClampedArray,
+    atlas: GlyphAtlasData
+  ) => void;
 }
 
 export interface AsciiRenderContext {

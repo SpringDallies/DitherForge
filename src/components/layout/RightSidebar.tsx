@@ -2,9 +2,13 @@ import { Logo } from '../common/Logo';
 import { AnvilLogo3D } from '../common/AnvilLogo3D';
 import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
 import { Dropdown } from '../common/Dropdown';
+import { SmoothSlider } from '../common/SmoothSlider';
+import { RollingNumberInput } from '../common/RollingNumber';
+import { SidebarSectionScrollbar } from './SidebarSectionScrollbar';
 import { Tooltip } from '../common/Tooltip';
 import { ColorPicker } from '../common/ColorPicker';
 import { useAppStore } from '../../state/useAppStore';
+import { historyManager } from '../../state/historyManager';
 import { useLenis } from '../../hooks/useLenis';
 import { areAnimationsEnabled, getStoredSettings, saveStoredSettings, type DitherForgeSettings, type LogoMode } from '../dialogs/SettingsDialog';
 // Import frozen registries UNCHANGED
@@ -548,7 +552,7 @@ export const RightSidebar: React.FC = () => {
 
   const scrollWrapperRef = useRef<HTMLDivElement>(null);
   const scrollContentRef = useRef<HTMLDivElement>(null);
-  useLenis({ wrapper: scrollWrapperRef, content: scrollContentRef });
+  const lenisRef = useLenis({ wrapper: scrollWrapperRef, content: scrollContentRef });
 
   // App store selectors
   const algorithmId = useAppStore((state) => state.algorithmId);
@@ -1055,21 +1059,81 @@ export const RightSidebar: React.FC = () => {
 
   const [isAlgoListboxClosing, setIsAlgoListboxClosing] = useState(false);
   const algoCloseTimerRef = useRef<number | null>(null);
+  const algoHoverTimerRef = useRef<number | null>(null);
+  const preHoverAlgoRef = useRef<{ algorithmId: string; renderMode: 'dither' | 'ascii'; asciiAlgorithmId: AsciiAlgorithmId } | null>(null);
+  const didAlgoHoverRef = useRef(false);
+  const algoHoverCommittedRef = useRef(false);
+
+  const clearAlgoHoverTimer = useCallback(() => {
+    if (algoHoverTimerRef.current !== null) {
+      clearTimeout(algoHoverTimerRef.current);
+      algoHoverTimerRef.current = null;
+    }
+  }, []);
+
+  const preHoverCategoryRef = useRef<{ activeCategory: string; algorithmId: string; renderMode: 'dither' | 'ascii'; asciiAlgorithmId: AsciiAlgorithmId } | null>(null);
+  const didCategoryHoverRef = useRef(false);
+  const categoryHoverCommittedRef = useRef(false);
+
+  const applyAlgorithmPreview = useCallback((id: string) => {
+    setAlgorithmId(id);
+    if (id.startsWith('ascii-')) {
+      setRenderMode('ascii');
+      setAsciiSetting('algorithmId', id as AsciiAlgorithmId);
+    } else {
+      setRenderMode('dither');
+    }
+  }, [setAlgorithmId, setRenderMode, setAsciiSetting]);
+
+  const restoreAlgoHoverPreview = useCallback(() => {
+    if (didAlgoHoverRef.current && !algoHoverCommittedRef.current && preHoverAlgoRef.current) {
+      const prev = preHoverAlgoRef.current;
+      didAlgoHoverRef.current = false;
+      setAlgorithmId(prev.algorithmId);
+      setRenderMode(prev.renderMode);
+      setAsciiSetting('algorithmId', prev.asciiAlgorithmId);
+      historyManager.setHoverPreviewing(false);
+    }
+  }, [setAlgorithmId, setRenderMode, setAsciiSetting]);
+
+  const restoreCategoryHoverPreview = useCallback(() => {
+    if (didCategoryHoverRef.current && !categoryHoverCommittedRef.current && preHoverCategoryRef.current) {
+      const prev = preHoverCategoryRef.current;
+      didCategoryHoverRef.current = false;
+      setActiveCategory(prev.activeCategory);
+      setAlgorithmId(prev.algorithmId);
+      setRenderMode(prev.renderMode);
+      setAsciiSetting('algorithmId', prev.asciiAlgorithmId);
+      historyManager.setHoverPreviewing(false);
+    }
+  }, [setAlgorithmId, setRenderMode, setAsciiSetting]);
 
   const openAlgoListbox = () => {
     if (algoCloseTimerRef.current) {
       clearTimeout(algoCloseTimerRef.current);
       algoCloseTimerRef.current = null;
     }
+    preHoverAlgoRef.current = {
+      algorithmId,
+      renderMode,
+      asciiAlgorithmId: asciiSettings.algorithmId
+    };
+    didAlgoHoverRef.current = false;
+    algoHoverCommittedRef.current = false;
     setIsAlgoListboxClosing(false);
     setActiveDropdownId('algo-listbox');
   };
 
   const closeAlgoListbox = (immediate = false) => {
+    clearAlgoHoverTimer();
     if (algoCloseTimerRef.current) {
       clearTimeout(algoCloseTimerRef.current);
       algoCloseTimerRef.current = null;
     }
+    restoreAlgoHoverPreview();
+    preHoverAlgoRef.current = null;
+    didAlgoHoverRef.current = false;
+    algoHoverCommittedRef.current = false;
     if (activeDropdownId === 'algo-listbox') {
       setActiveDropdownId(null);
     }
@@ -1087,13 +1151,18 @@ export const RightSidebar: React.FC = () => {
   // If another dropdown opens anywhere in the app, cancel closing and unmount immediately (no overlap!)
   useEffect(() => {
     if (activeDropdownId !== null && activeDropdownId !== 'algo-listbox') {
+      clearAlgoHoverTimer();
       if (algoCloseTimerRef.current) {
         clearTimeout(algoCloseTimerRef.current);
         algoCloseTimerRef.current = null;
       }
+      restoreAlgoHoverPreview();
+      preHoverAlgoRef.current = null;
+      didAlgoHoverRef.current = false;
+      algoHoverCommittedRef.current = false;
       setIsAlgoListboxClosing(false);
     }
-  }, [activeDropdownId]);
+  }, [activeDropdownId, restoreAlgoHoverPreview]);
 
   useEffect(() => {
     return () => {
@@ -1817,6 +1886,11 @@ export const RightSidebar: React.FC = () => {
         onPointerDown={handleResizePointerDown}
         title="Drag left/right to resize panel"
       />
+      <SidebarSectionScrollbar
+        scrollWrapperRef={scrollWrapperRef}
+        scrollContentRef={scrollContentRef}
+        lenisRef={lenisRef}
+      />
       <div ref={scrollWrapperRef} className="sidebar-scrollable-content">
         <div ref={scrollContentRef}>
         {/* TOP ACTION BLOCK */}
@@ -2063,7 +2137,37 @@ export const RightSidebar: React.FC = () => {
                       className="category-dropdown borderless-dropdown"
                       width="100%"
                       value={activeCategory}
-                      onChange={(catId) => handleSelectCategory(catId)}
+                      onHoverItem={(catId) => {
+                        if (catId !== null) {
+                          if (!preHoverCategoryRef.current) {
+                            preHoverCategoryRef.current = {
+                              activeCategory,
+                              algorithmId,
+                              renderMode,
+                              asciiAlgorithmId: asciiSettings.algorithmId
+                            };
+                            categoryHoverCommittedRef.current = false;
+                          }
+                          didCategoryHoverRef.current = true;
+                          historyManager.setHoverPreviewing(true);
+                          handleSelectCategory(catId);
+                        } else {
+                          restoreCategoryHoverPreview();
+                        }
+                      }}
+                      onClose={() => {
+                        restoreCategoryHoverPreview();
+                        preHoverCategoryRef.current = null;
+                        didCategoryHoverRef.current = false;
+                        categoryHoverCommittedRef.current = false;
+                      }}
+                      onChange={(catId) => {
+                        categoryHoverCommittedRef.current = true;
+                        didCategoryHoverRef.current = false;
+                        preHoverCategoryRef.current = null;
+                        historyManager.setHoverPreviewing(false);
+                        handleSelectCategory(catId);
+                      }}
                       items={categoryDropdownItems}
                     />
                     <div className="inline-stepper-cluster">
@@ -2109,6 +2213,10 @@ export const RightSidebar: React.FC = () => {
                           role="listbox"
                           ref={listboxPanelRef}
                           onMouseDown={(e) => e.stopPropagation()}
+                          onMouseLeave={() => {
+                            clearAlgoHoverTimer();
+                            restoreAlgoHoverPreview();
+                          }}
                           onWheel={(e) => e.stopPropagation()}
                           data-lenis-prevent-wheel
                         >
@@ -2150,14 +2258,23 @@ export const RightSidebar: React.FC = () => {
                                     tabIndex={-1}
                                     aria-selected={a.id === algorithmId}
                                     className="algo-listbox-item"
-                                    onClick={() => {
-                                      setAlgorithmId(a.id);
-                                      if (a.id.startsWith('ascii-')) {
-                                        setRenderMode('ascii');
-                                        setAsciiSetting('algorithmId', a.id as AsciiAlgorithmId);
-                                      } else {
-                                        setRenderMode('dither');
+                                    onMouseEnter={() => {
+                                      clearAlgoHoverTimer();
+                                      if (!isAlgoListboxClosing) {
+                                        algoHoverTimerRef.current = window.setTimeout(() => {
+                                          algoHoverTimerRef.current = null;
+                                          didAlgoHoverRef.current = true;
+                                          historyManager.setHoverPreviewing(true);
+                                          applyAlgorithmPreview(a.id);
+                                        }, 500);
                                       }
+                                    }}
+                                    onClick={() => {
+                                      clearAlgoHoverTimer();
+                                      algoHoverCommittedRef.current = true;
+                                      didAlgoHoverRef.current = false;
+                                      applyAlgorithmPreview(a.id);
+                                      historyManager.setHoverPreviewing(false);
                                       closeAlgoListbox();
                                     }}
                                   >
@@ -2204,8 +2321,7 @@ export const RightSidebar: React.FC = () => {
                     </div>
                     <div className="slider-track-input-row">
                       <Tooltip text="Double-click to reset to default" style={{ flex: 1, display: 'flex' }}>
-                        <input
-                          type="range"
+                        <SmoothSlider
                           className="control-slider"
                           min="1"
                           max="32"
@@ -2217,8 +2333,7 @@ export const RightSidebar: React.FC = () => {
                           onChange={(e) => setDepth(Number(e.target.value))}
                         />
                       </Tooltip>
-                      <input
-                        type="number"
+                      <RollingNumberInput
                         className="control-num-input"
                         min="1"
                         max="32"
@@ -2246,8 +2361,7 @@ export const RightSidebar: React.FC = () => {
                     </div>
                     <div className="slider-track-input-row">
                       <Tooltip text="Double-click to reset to default" style={{ flex: 1, display: 'flex' }}>
-                        <input
-                          type="range"
+                        <SmoothSlider
                           className="control-slider"
                           min="0.0"
                           max="1.0"
@@ -2259,8 +2373,7 @@ export const RightSidebar: React.FC = () => {
                           onChange={(e) => updateCurrentAlgoParam('threshold', Number(e.target.value))}
                         />
                       </Tooltip>
-                      <input
-                        type="number"
+                      <RollingNumberInput
                         className="control-num-input"
                         min="0.0"
                         max="1.0"
@@ -2289,8 +2402,7 @@ export const RightSidebar: React.FC = () => {
                     </div>
                     <div className="slider-track-input-row">
                       <Tooltip text="Double-click to reset to default" style={{ flex: 1, display: 'flex' }}>
-                        <input
-                          type="range"
+                        <SmoothSlider
                           className="control-slider"
                           min="0.05"
                           max="8.0"
@@ -2313,8 +2425,7 @@ export const RightSidebar: React.FC = () => {
                           }}
                         />
                       </Tooltip>
-                      <input
-                        type="number"
+                      <RollingNumberInput
                         className="control-num-input"
                         min="0.05"
                         max="8.0"
@@ -2343,8 +2454,7 @@ export const RightSidebar: React.FC = () => {
                     </div>
                     <div className="slider-track-input-row">
                       <Tooltip text="Double-click to reset to default" style={{ flex: 1, display: 'flex' }}>
-                        <input
-                          type="range"
+                        <SmoothSlider
                           className="control-slider"
                           min="0.0"
                           max="1.0"
@@ -2356,8 +2466,7 @@ export const RightSidebar: React.FC = () => {
                           onChange={(e) => updateCurrentAlgoParam('diffusionStrength', Number(e.target.value))}
                         />
                       </Tooltip>
-                      <input
-                        type="number"
+                      <RollingNumberInput
                         className="control-num-input"
                         min="0.0"
                         max="1.0"
@@ -2405,8 +2514,7 @@ export const RightSidebar: React.FC = () => {
                     </div>
                     <div className="slider-track-input-row">
                       <Tooltip text="Double-click to reset to default" style={{ flex: 1, display: 'flex' }}>
-                        <input
-                          type="range"
+                        <SmoothSlider
                           className="control-slider"
                           min="0.0"
                           max="1.0"
@@ -2418,8 +2526,7 @@ export const RightSidebar: React.FC = () => {
                           onChange={(e) => updateCurrentAlgoParam('noiseAmount', Number(e.target.value))}
                         />
                       </Tooltip>
-                      <input
-                        type="number"
+                      <RollingNumberInput
                         className="control-num-input"
                         min="0.0"
                         max="1.0"
@@ -2465,6 +2572,7 @@ export const RightSidebar: React.FC = () => {
                           <span className="picker-label">{ctrl.label}</span>
                           <Dropdown
                             width="100%"
+                            previewOnHover
                             value={String(currentParams[ctrl.id] ?? ctrl.defaultValue ?? (ctrl.options && ctrl.options[0]?.value))}
                             onChange={(val) => updateCurrentAlgoParam(ctrl.id, val)}
                             tooltip={ctrl.description || ctrl.tooltip || ctrl.label}
@@ -2512,8 +2620,7 @@ export const RightSidebar: React.FC = () => {
                         </div>
                         <div className="slider-track-input-row">
                           <Tooltip text={ctrl.description || ctrl.label} style={{ flex: 1, display: 'flex' }}>
-                            <input
-                              type="range"
+                            <SmoothSlider
                               className="control-slider"
                               min={min}
                               max={max}
@@ -2524,8 +2631,7 @@ export const RightSidebar: React.FC = () => {
                               onChange={(e) => updateCurrentAlgoParam(ctrl.id, Number(e.target.value))}
                             />
                           </Tooltip>
-                          <input
-                            type="number"
+                          <RollingNumberInput
                             className="control-num-input"
                             min={min}
                             max={max}
@@ -2773,8 +2879,7 @@ export const RightSidebar: React.FC = () => {
                   </div>
                   <div className="slider-track-input-row">
                     <Tooltip text="Double-click to reset to default" style={{ flex: 1, minWidth: 0, display: 'flex' }}>
-                      <input
-                        type="range"
+                      <SmoothSlider
                         className="control-slider"
                         min="-100"
                         max="100"
@@ -2786,8 +2891,7 @@ export const RightSidebar: React.FC = () => {
                         onChange={(e) => setBrightness(Number(e.target.value))}
                       />
                     </Tooltip>
-                    <input
-                      type="number"
+                    <RollingNumberInput
                       className="control-num-input"
                       min="-100"
                       max="100"
@@ -2812,8 +2916,7 @@ export const RightSidebar: React.FC = () => {
                   </div>
                   <div className="slider-track-input-row">
                     <Tooltip text="Double-click to reset to default" style={{ flex: 1, minWidth: 0, display: 'flex' }}>
-                      <input
-                        type="range"
+                      <SmoothSlider
                         className="control-slider"
                         min="-100"
                         max="100"
@@ -2825,8 +2928,7 @@ export const RightSidebar: React.FC = () => {
                         onChange={(e) => setContrast(Number(e.target.value))}
                       />
                     </Tooltip>
-                    <input
-                      type="number"
+                    <RollingNumberInput
                       className="control-num-input"
                       min="-100"
                       max="100"
@@ -2851,8 +2953,7 @@ export const RightSidebar: React.FC = () => {
                   </div>
                   <div className="slider-track-input-row">
                     <Tooltip text="Double-click to reset to default" style={{ flex: 1, minWidth: 0, display: 'flex' }}>
-                      <input
-                        type="range"
+                      <SmoothSlider
                         className="control-slider"
                         min="-100"
                         max="100"
@@ -2864,8 +2965,7 @@ export const RightSidebar: React.FC = () => {
                         onChange={(e) => setSaturation(Number(e.target.value))}
                       />
                     </Tooltip>
-                    <input
-                      type="number"
+                    <RollingNumberInput
                       className="control-num-input"
                       min="-100"
                       max="100"
@@ -2890,8 +2990,7 @@ export const RightSidebar: React.FC = () => {
                   </div>
                   <div className="slider-track-input-row">
                     <Tooltip text="Double-click to reset to default" style={{ flex: 1, minWidth: 0, display: 'flex' }}>
-                      <input
-                        type="range"
+                      <SmoothSlider
                         className="control-slider"
                         min="-180"
                         max="180"
@@ -2903,8 +3002,7 @@ export const RightSidebar: React.FC = () => {
                         onChange={(e) => setHue(Number(e.target.value))}
                       />
                     </Tooltip>
-                    <input
-                      type="number"
+                    <RollingNumberInput
                       className="control-num-input"
                       min="-180"
                       max="180"
@@ -2929,8 +3027,7 @@ export const RightSidebar: React.FC = () => {
                   </div>
                   <div className="slider-track-input-row">
                     <Tooltip text="Double-click to reset to default" style={{ flex: 1, minWidth: 0, display: 'flex' }}>
-                      <input
-                        type="range"
+                      <SmoothSlider
                         className="control-slider"
                         min="0.1"
                         max="3.0"
@@ -2943,8 +3040,7 @@ export const RightSidebar: React.FC = () => {
                         onChange={(e) => setGamma(Number(e.target.value))}
                       />
                     </Tooltip>
-                    <input
-                      type="number"
+                    <RollingNumberInput
                       className="control-num-input"
                       min="0.1"
                       max="3.0"
@@ -2969,8 +3065,7 @@ export const RightSidebar: React.FC = () => {
                     </Tooltip>
                   </div>
                   <div className="slider-track-input-row">
-                    <input
-                      type="range"
+                    <SmoothSlider
                       className="control-slider"
                       min="0"
                       max="20"
@@ -2982,8 +3077,7 @@ export const RightSidebar: React.FC = () => {
                       onDoubleClick={() => resetAdjustmentParam('blur')}
                       onChange={(e) => setBlur(Number(e.target.value))}
                     />
-                    <input
-                      type="number"
+                    <RollingNumberInput
                       className="control-num-input"
                       min="0"
                       max="20"
@@ -3008,8 +3102,7 @@ export const RightSidebar: React.FC = () => {
                     </Tooltip>
                   </div>
                   <div className="slider-track-input-row">
-                    <input
-                      type="range"
+                    <SmoothSlider
                       className="control-slider"
                       min="0"
                       max="100"
@@ -3021,8 +3114,7 @@ export const RightSidebar: React.FC = () => {
                       onDoubleClick={() => resetAdjustmentParam('denoise')}
                       onChange={(e) => setDenoise(Number(e.target.value))}
                     />
-                    <input
-                      type="number"
+                    <RollingNumberInput
                       className="control-num-input"
                       min="0"
                       max="100"
@@ -3047,8 +3139,7 @@ export const RightSidebar: React.FC = () => {
                     </Tooltip>
                   </div>
                   <div className="slider-track-input-row">
-                    <input
-                      type="range"
+                    <SmoothSlider
                       className="control-slider"
                       min="-100"
                       max="100"
@@ -3060,8 +3151,7 @@ export const RightSidebar: React.FC = () => {
                       onDoubleClick={() => resetAdjustmentParam('highlight')}
                       onChange={(e) => setHighlight(Number(e.target.value))}
                     />
-                    <input
-                      type="number"
+                    <RollingNumberInput
                       className="control-num-input"
                       min="-100"
                       max="100"
@@ -3147,6 +3237,7 @@ export const RightSidebar: React.FC = () => {
                     id="palette-builtin-dropdown"
                     className="replica-dropdown-wrapper"
                     width="100%"
+                    previewOnHover
                     value={activePaletteId}
                     placeholder="Select palette..."
                     onChange={(palId) => {
@@ -3679,8 +3770,7 @@ export const RightSidebar: React.FC = () => {
                                       </div>
                                       <div className="slider-track-input-row">
                                         <Tooltip text="Double-click to reset to default" style={{ flex: 1, minWidth: 0, display: 'flex' }}>
-                                          <input
-                                            type="range"
+                                          <SmoothSlider
                                             className="control-slider"
                                             min={0}
                                             max={1}
@@ -3699,8 +3789,7 @@ export const RightSidebar: React.FC = () => {
                                             }}
                                           />
                                         </Tooltip>
-                                        <input
-                                          type="number"
+                                        <RollingNumberInput
                                           className="control-num-input"
                                           min={0}
                                           max={100}
@@ -3723,6 +3812,7 @@ export const RightSidebar: React.FC = () => {
                                       <span className="picker-label">Blend Mode</span>
                                       <Dropdown
                                         width="100%"
+                                        previewOnHover
                                         value={activeEff.blendMode || 'normal'}
                                         onChange={(val) => {
                                           const mode = val as BlendMode;
@@ -3750,6 +3840,7 @@ export const RightSidebar: React.FC = () => {
                                               <span className="picker-label">{p.label}</span>
                                               <Dropdown
                                                 width="100%"
+                                                previewOnHover
                                                 value={String(val)}
                                                 onChange={(nextVal) => {
                                                   updateEffectParam(eff.id, p.id, nextVal);
@@ -3849,8 +3940,7 @@ export const RightSidebar: React.FC = () => {
                                             </div>
                                             <div className="slider-track-input-row">
                                               <Tooltip text="Double-click to reset to default" style={{ flex: 1, minWidth: 0, display: 'flex' }}>
-                                                <input
-                                                  type="range"
+                                                <SmoothSlider
                                                   className="control-slider"
                                                   min={min}
                                                   max={max}
@@ -3870,8 +3960,7 @@ export const RightSidebar: React.FC = () => {
                                                   }}
                                                 />
                                               </Tooltip>
-                                              <input
-                                                type="number"
+                                              <RollingNumberInput
                                                 className="control-num-input"
                                                 min={min}
                                                 max={max}
@@ -3900,6 +3989,7 @@ export const RightSidebar: React.FC = () => {
                                               <span className="picker-label">Shape</span>
                                               <Dropdown
                                                 width="100%"
+                                                previewOnHover
                                                 value={String(val)}
                                                 onChange={(nextVal) => {
                                                   updateEffectParam(activeEff.id, 'shape', nextVal);
@@ -3954,8 +4044,7 @@ export const RightSidebar: React.FC = () => {
                                             </div>
                                             <div className="slider-track-input-row">
                                               <Tooltip text="Double-click to reset to default" style={{ flex: 1, minWidth: 0, display: 'flex' }}>
-                                                <input
-                                                  type="range"
+                                                <SmoothSlider
                                                   className="control-slider"
                                                   min={min}
                                                   max={max}
@@ -3974,8 +4063,7 @@ export const RightSidebar: React.FC = () => {
                                                   }}
                                                 />
                                               </Tooltip>
-                                              <input
-                                                type="number"
+                                              <RollingNumberInput
                                                 className="control-num-input"
                                                 min={min}
                                                 max={max}

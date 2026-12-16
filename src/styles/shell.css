@@ -372,8 +372,8 @@ body {
   overscroll-behavior: contain;
   scrollbar-width: none !important;
   -ms-overflow-style: none !important;
-  animation: dropdownQuickOpen 100ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: opacity;
+  animation: dropdownQuickOpen 145ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
   isolation: isolate;
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
@@ -390,7 +390,7 @@ body {
 .algo-listbox-panel.closing,
 .palette-options-card.closing,
 .dropdown-menu-popover.closing {
-  animation: dropdownQuickClose 100ms cubic-bezier(0.4, 0, 1, 1) forwards !important;
+  animation: dropdownQuickClose 120ms cubic-bezier(0.4, 0, 1, 1) forwards !important;
   pointer-events: none !important;
 }
 .custom-dropdown-panel.has-search {
@@ -664,8 +664,8 @@ body {
   overflow: visible;
   scrollbar-width: none !important;
   -ms-overflow-style: none !important;
-  animation: dropdownQuickOpen 100ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: opacity;
+  animation: dropdownQuickOpen 145ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
   isolation: isolate;
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
@@ -1798,6 +1798,54 @@ body {
   opacity: 0;
 }
 :root[data-slider-holder="false"] .control-slider::-moz-range-thumb {
+  width: 0;
+  height: 0;
+  opacity: 0;
+}
+.smooth-slider-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  height: 22px;
+  touch-action: none;
+}
+.smooth-slider-wrap.is-disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.smooth-slider-native::-webkit-slider-thumb {
+  opacity: 0 !important;
+  background: transparent !important;
+}
+.smooth-slider-native::-moz-range-thumb {
+  opacity: 0 !important;
+  background: transparent !important;
+}
+.smooth-slider-thumb {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 10px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--accent-primary);
+  pointer-events: none;
+  transform: translateY(-50%) scaleY(1);
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: left, transform;
+}
+.smooth-slider-wrap:hover .smooth-slider-thumb {
+  transform: translateY(-50%) scaleY(1.06);
+  background: var(--accent-hover);
+}
+.smooth-slider-wrap.is-dragging .smooth-slider-thumb {
+  transform: translateY(-50%) scale(1.12, 1.08);
+  background: var(--accent-hover);
+}
+:root[data-slider-holder="false"] .smooth-slider-thumb {
   width: 0;
   height: 0;
   opacity: 0;
@@ -3072,8 +3120,8 @@ button .btn-icon:hover,
   flex-direction: column;
   padding: 6px;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-  animation: dropdownQuickOpen 100ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: opacity;
+  animation: dropdownQuickOpen 145ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
   isolation: isolate;
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
@@ -3144,8 +3192,8 @@ button .btn-icon:hover,
   flex-direction: column;
   padding: 6px;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-  animation: dropdownQuickOpen 100ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: opacity;
+  animation: dropdownQuickOpen 145ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
   isolation: isolate;
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
@@ -4954,8 +5002,8 @@ body {
   z-index: 100;
   box-sizing: border-box;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
-  animation: dropdownQuickOpen 100ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: opacity;
+  animation: dropdownQuickOpen 145ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
   isolation: isolate;
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
@@ -7021,8 +7069,8 @@ canvas#hqPresentationCanvas {
   flex-direction: column;
   gap: 2px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
-  animation: dropdownQuickOpen 100ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: opacity;
+  animation: dropdownQuickOpen 145ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
   isolation: isolate;
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
@@ -7088,8 +7136,8 @@ canvas#hqPresentationCanvas {
   flex-direction: column;
   gap: 2px;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
-  animation: dropdownQuickOpen 100ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: opacity;
+  animation: dropdownQuickOpen 145ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
   isolation: isolate;
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
@@ -7411,3 +7459,272 @@ canvas#hqPresentationCanvas {
   background-color: var(--bg-panel, var(--bg-secondary, #242426)) !important;
 }
 
+
+/* Smooth UI & Tactile Component Micro-Interactions */
+.menu-btn,
+.menubar-action-btn,
+.viewport-mode-btn,
+.unified-action-btn,
+.custom-dropdown-trigger,
+.stepper-btn,
+.section-reset-btn,
+.effect-action-btn,
+.effect-expand-btn,
+.palette-chip,
+.custom-dropdown-item,
+.toggle-checkbox {
+  transition:
+    background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .smooth-slider-thumb,
+  .menu-btn,
+  .menubar-action-btn,
+  .viewport-mode-btn,
+  .unified-action-btn,
+  .custom-dropdown-trigger,
+  .stepper-btn,
+  .section-reset-btn,
+  .effect-action-btn,
+  .effect-expand-btn,
+  .palette-chip,
+  .custom-dropdown-item,
+  .toggle-checkbox {
+    transition: none !important;
+  }
+}
+
+/* Minimal Right-Edge Section Scrollbar (0.5s hover reveal + magnetic section snapping) */
+.sidebar-section-scrollbar {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  height: min(260px, 44%);
+  width: 14px;
+  z-index: 45;
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-end;
+  opacity: 0;
+  transform: translate(6px, -50%);
+  pointer-events: none;
+  transition:
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sidebar-section-scrollbar.is-visible {
+  opacity: 1;
+  transform: translate(0, -50%);
+  pointer-events: auto;
+}
+
+.sidebar-section-tooltip {
+  position: absolute;
+  right: 16px;
+  transform: translateY(-50%);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg-panel, var(--bg-secondary, #1c1c1f));
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.14));
+  color: var(--text-main, #ffffff);
+  font-family: var(--font-sans);
+  font-size: 0.68rem;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  transition: top 80ms ease-out, border-color 120ms ease;
+}
+
+.sidebar-section-tooltip.is-snapped {
+  border-color: var(--accent-primary);
+}
+
+.sidebar-section-track {
+  position: relative;
+  width: 5px;
+  height: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  cursor: pointer;
+  touch-action: none;
+  transition: width 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease;
+}
+
+.sidebar-section-scrollbar:hover .sidebar-section-track,
+.sidebar-section-scrollbar.is-dragging .sidebar-section-track {
+  width: 7px;
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.sidebar-section-thumb {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 999px;
+  background: var(--accent-primary);
+  opacity: 0.8;
+  pointer-events: none;
+  transition: opacity 140ms ease, background-color 140ms ease;
+}
+
+.sidebar-section-scrollbar:hover .sidebar-section-thumb,
+.sidebar-section-scrollbar.is-dragging .sidebar-section-thumb {
+  opacity: 1;
+  background: var(--accent-hover, var(--accent-primary));
+}
+
+.sidebar-section-tick {
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.38);
+  opacity: 0;
+  transform: translateY(-50%);
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.sidebar-section-scrollbar.is-dragging .sidebar-section-tick {
+  opacity: 1;
+}
+
+.sidebar-section-scrollbar.is-dragging .sidebar-section-tick.is-covered {
+  opacity: 0;
+}
+
+.smooth-slider-wrap {
+  cursor: pointer;
+}
+.smooth-slider-native {
+  pointer-events: none;
+}
+
+.smooth-slider-thumb {
+  transform: translateY(-50%) !important;
+  transition: background-color 120ms ease !important;
+  will-change: left !important;
+}
+
+/* Apple-style Rolling / Odometer Digit Transitions */
+.rolling-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.rolling-digit-slot {
+  position: relative;
+  display: inline-block;
+  height: 1.25em;
+  width: 0.62em;
+  overflow: hidden;
+  vertical-align: top;
+}
+
+.rolling-digit-strip {
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rolling-digit-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 1.25em;
+  line-height: 1.25em;
+}
+
+.rolling-char {
+  display: inline-block;
+  line-height: 1.25em;
+}
+
+.rolling-num-display {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: text;
+  padding: 0 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rolling-digit-strip {
+    transition: none !important;
+  }
+}
+
+.df-floating-timeline-group {
+  left: 14px;
+}
+
+/* Concentric Nested Corner Radii (outer radius = inner radius + padding) */
+.right-sidebar {
+  border-radius: 32px;
+}
+.sidebar-scrollable-content {
+  padding: 16px 16px 20px 16px;
+}
+.section-card {
+  border-radius: 16px;
+  padding: 14px 14px 12px 14px;
+}
+.section-card .custom-dropdown-trigger,
+.section-card .control-num-input,
+.section-card .picker-box-with-steppers,
+.section-card .replica-picker-box {
+  border-radius: 10px;
+}
+.picker-box-with-steppers .inline-stepper-group,
+.replica-stepper-group,
+.replica-stepper-btn {
+  border-radius: 6px;
+}
+
+.replica-callout-popover {
+  border-radius: 20px;
+  padding: 12px;
+}
+.replica-swatch-preview-box,
+.replica-popover-toolbar {
+  border-radius: 8px;
+}
+
+.custom-dropdown-panel.has-search {
+  border-radius: 20px;
+  padding: 10px;
+}
+.custom-dropdown-search-input,
+.custom-dropdown-items-card {
+  border-radius: 10px;
+}
+
+.df-timeline-body-card {
+  border-radius: 18px;
+  padding: 12px 16px 14px 16px;
+}
+.df-track-bar {
+  border-radius: 6px;
+}
+
+.palette-swatch-popover {
+  border-radius: 16px;
+  padding: 10px;
+}
+.palette-color-picker-input,
+.palette-color-picker-input::-webkit-color-swatch,
+.palette-color-picker-input::-moz-color-swatch,
+.palette-popover-btn {
+  border-radius: 6px;
+}

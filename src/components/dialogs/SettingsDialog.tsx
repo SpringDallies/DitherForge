@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Settings } from 'lucide-react';
 import { Dropdown } from '../common/Dropdown';
+import { SmoothSlider } from '../common/SmoothSlider';
 import { TerminalWindow } from '../common/TerminalWindow';
 import { useAppStore } from '../../state/useAppStore';
 import { EngineBridge } from '../../services/EngineBridge';
@@ -395,8 +396,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '180px', flexShrink: 0, paddingRight: '6px' }}>
-                <input
-                  type="range"
+                <SmoothSlider
                   className="control-slider"
                   min="0"
                   max="40"
@@ -431,8 +431,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '180px', flexShrink: 0, paddingRight: '6px' }}>
-                <input
-                  type="range"
+                <SmoothSlider
                   className="control-slider"
                   min="0.30"
                   max="0.98"
@@ -559,8 +558,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '180px', flexShrink: 0, paddingRight: '6px' }}>
-                <input
-                  type="range"
+                <SmoothSlider
                   className="control-slider"
                   min="0.5"
                   max="2"
@@ -588,8 +586,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                   </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '180px', flexShrink: 0, paddingRight: '6px' }}>
-                  <input
-                    type="range"
+                  <SmoothSlider
                     className="control-slider"
                     min="0.3"
                     max="2"
@@ -787,8 +784,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '180px', flexShrink: 0, paddingRight: '6px' }}>
-                    <input
-                      type="range"
+                    <SmoothSlider
                       className="control-slider"
                       min="2"
                       max="16"
@@ -815,8 +811,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '180px', flexShrink: 0, paddingRight: '6px' }}>
-                    <input
-                      type="range"
+                    <SmoothSlider
                       className="control-slider"
                       min="0"
                       max="2"
@@ -843,8 +838,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '180px', flexShrink: 0, paddingRight: '6px' }}>
-                    <input
-                      type="range"
+                    <SmoothSlider
                       className="control-slider"
                       min="0"
                       max="3"
@@ -871,8 +865,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '180px', flexShrink: 0, paddingRight: '6px' }}>
-                    <input
-                      type="range"
+                    <SmoothSlider
                       className="control-slider"
                       min="0"
                       max="3"
@@ -926,8 +919,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '180px', flexShrink: 0, paddingRight: '6px' }}>
-                    <input
-                      type="range"
+                    <SmoothSlider
                       className="control-slider"
                       min="0.1"
                       max="2.5"
@@ -1018,8 +1010,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '180px', flexShrink: 0, paddingRight: '6px' }}>
-                <input
-                  type="range"
+                <SmoothSlider
                   className="control-slider"
                   min="0.05"
                   max="1.0"
@@ -1056,8 +1047,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '180px', flexShrink: 0, paddingRight: '6px' }}>
-                <input
-                  type="range"
+                <SmoothSlider
                   className="control-slider"
                   min="0.1"
                   max="3.0"

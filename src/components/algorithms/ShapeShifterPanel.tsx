@@ -327,6 +327,7 @@ export const ShapeShifterPanel: React.FC<ShapeShifterPanelProps> = ({ value, onC
         <span className="picker-label-inline">Shape Set</span>
         <Dropdown
           width="100%"
+          previewOnHover
           value={cfg.shapeSetId}
           onChange={handleSelectShapeSet}
           items={allSets.map((s) => ({ id: s.id, label: s.name }))}
@@ -684,6 +685,7 @@ export const ShapeShifterPanel: React.FC<ShapeShifterPanelProps> = ({ value, onC
         <span className="picker-label-inline">Feather Mode</span>
         <Dropdown
           width="100%"
+          previewOnHover
           value={cfg.featherPattern}
           onChange={(v) => onChange({ ...cfg, featherPattern: v as 'ordered' | 'scatter' })}
           items={[
@@ -754,6 +756,7 @@ export const ShapeShifterPanel: React.FC<ShapeShifterPanelProps> = ({ value, onC
         <span className="picker-label-inline">Grid Layout</span>
         <Dropdown
           width="100%"
+          previewOnHover
           value={cfg.layout}
           onChange={(v) => onChange({ ...cfg, layout: v as 'square' | 'offset' })}
           items={[

@@ -218,8 +218,8 @@ export function renderAsciiExportFromStore(storeState: any): AsciiRenderResult |
       cellHeight: typeof p.cellHeight === 'number' ? p.cellHeight : (storeState.asciiSettings?.cellHeight || 14),
       characterDepth: typeof p.characterDepth === 'number' ? p.characterDepth : (storeState.asciiSettings?.characterDepth || 16),
       characterOffset: typeof p.characterOffset === 'number' ? p.characterOffset : 0,
-      colorMode: p.colorMode || storeState.asciiSettings?.colorMode || 'source',
-      backgroundMode: p.backgroundMode || storeState.asciiSettings?.backgroundMode || 'solid'
+      colorMode: p.colorMode || storeState.asciiSettings?.colorMode || DEFAULT_ASCII_SETTINGS.colorMode,
+      backgroundMode: p.backgroundMode || storeState.asciiSettings?.backgroundMode || DEFAULT_ASCII_SETTINGS.backgroundMode
     };
   } else {
     effectiveSettings = resolveEffectiveAsciiSettings(storeState.asciiSettings, 'ascii-classic-ramp', {});

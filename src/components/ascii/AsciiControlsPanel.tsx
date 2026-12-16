@@ -392,6 +392,7 @@ export const AsciiBaseControls: React.FC<AsciiBaseControlsProps> = ({ sliderPoin
         <span className="picker-label">Distribution</span>
         <Dropdown
           id="ascii-distribution-mode"
+          previewOnHover
           value={asciiSettings.algorithmId === 'ascii-brightness-matched' ? 'ascii-brightness-matched' : 'ascii-classic-ramp'}
           onChange={(val) => {
             setAsciiSetting('algorithmId', val as AsciiEngine.AsciiAlgorithmId);
@@ -466,6 +467,7 @@ export const AsciiBaseControls: React.FC<AsciiBaseControlsProps> = ({ sliderPoin
                   <span className="picker-label">{ctrl.label}</span>
                   <Dropdown
                     id={`ascii-algo-ctrl-${ctrl.id}`}
+                    previewOnHover
                     value={String(curVal)}
                     onChange={(v) => updateAsciiAlgoParam(ctrl.id, v)}
                     width="100%"
@@ -607,6 +609,7 @@ export const AsciiBaseControls: React.FC<AsciiBaseControlsProps> = ({ sliderPoin
 
         <Dropdown
           id="ascii-charset-select"
+          previewOnHover
           value={asciiSettings.charsetId}
           onChange={(val) => {
             // When switching character sets, clear the custom ramp override so the new charset takes effect
@@ -997,6 +1000,7 @@ export const AsciiBaseControls: React.FC<AsciiBaseControlsProps> = ({ sliderPoin
         <span className="picker-label">Inject Mode</span>
         <Dropdown
           id="ascii-inject-mode"
+          previewOnHover
           value={asciiSettings.injectMode}
           onChange={(val) => setAsciiSetting('injectMode', val as AsciiInjectMode)}
           width="100%"
@@ -1083,6 +1087,7 @@ export const AsciiTypographyGridControls: React.FC<AsciiTypographyGridControlsPr
         <span className="picker-label">Font Family</span>
         <Dropdown
           id="ascii-font-family"
+          previewOnHover
           value={asciiSettings.fontFamily}
           onChange={(val) => setAsciiSetting('fontFamily', val)}
           width="100%"
@@ -1232,6 +1237,7 @@ export const AsciiToneSamplingControls: React.FC<AsciiToneSamplingControlsProps>
         <span className="picker-label">Sampling Method</span>
         <Dropdown
           id="ascii-sampling-method"
+          previewOnHover
           value={asciiSettings.samplingMethod || 'average'}
           onChange={(val) => setAsciiSetting('samplingMethod', val as any)}
           width="100%"
@@ -1269,6 +1275,7 @@ export const AsciiToneSamplingControls: React.FC<AsciiToneSamplingControlsProps>
         <span className="picker-label">Sampling Quality</span>
         <Dropdown
           id="ascii-sampling-quality"
+          previewOnHover
           value={asciiSettings.samplingQuality}
           onChange={(val) => setAsciiSetting('samplingQuality', val as 'fast' | 'box' | 'subcell')}
           width="100%"
@@ -1304,6 +1311,7 @@ export const AsciiColorBackgroundControls: React.FC<AsciiColorBackgroundControls
         <span className="picker-label">Color Mode</span>
         <Dropdown
           id="ascii-color-mode"
+          previewOnHover
           value={asciiSettings.colorMode === ('single' as any) ? 'custom' : asciiSettings.colorMode}
           onChange={(val) => setAsciiSetting('colorMode', val as AsciiColorMode)}
           width="100%"
@@ -1352,6 +1360,7 @@ export const AsciiColorBackgroundControls: React.FC<AsciiColorBackgroundControls
         <span className="picker-label">Blend Mode</span>
         <Dropdown
           id="ascii-blend-mode"
+          previewOnHover
           value={asciiSettings.blendMode || 'normal'}
           onChange={(val) => setAsciiSetting('blendMode', val as AsciiBlendMode)}
           width="100%"
@@ -1375,6 +1384,7 @@ export const AsciiColorBackgroundControls: React.FC<AsciiColorBackgroundControls
         <span className="picker-label">Background Mode</span>
         <Dropdown
           id="ascii-bg-mode"
+          previewOnHover
           value={asciiSettings.backgroundMode}
           onChange={(val) => setAsciiSetting('backgroundMode', val as AsciiBackgroundMode)}
           width="100%"
@@ -1563,6 +1573,7 @@ export const AsciiEffectsControls: React.FC<AsciiEffectsControlsProps> = ({ slid
                         <span className="picker-label">{ctrl.label}</span>
                         <Dropdown
                           id={`ascii-eff-${desc.id}-${ctrl.id}`}
+                          previewOnHover
                           value={String(val)}
                           onChange={(v) => updateAsciiEffectParam(desc.id, ctrl.id, v)}
                           width="100%"

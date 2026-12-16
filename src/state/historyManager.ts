@@ -273,6 +273,7 @@ export class HistoryManager {
   private unsubscribe: (() => void) | null = null;
 
   private wasDraggingSlider = false;
+  private isHoverPreviewing = false;
   private dragStartSnapshot: EditorSnapshot | null = null;
   private debounceTimer: any = null;
   private pendingDebounceSnapshot: EditorSnapshot | null = null;
@@ -319,8 +320,26 @@ export class HistoryManager {
     this.store = null;
   }
 
+  public setHoverPreviewing(active: boolean): void {
+    if (active === this.isHoverPreviewing) return;
+    this.isHoverPreviewing = active;
+    if (active) {
+      this.flushDebounce();
+    } else if (this.store && this.currentSnapshot) {
+      const state = this.store.getState();
+      this.lastSeenAlgoParams = state.algoParams;
+      this.lastSeenWorkingPalette = state.workingPalette;
+      this.lastSeenEffects = state.effects;
+      this.lastSeenTracks = state.animationTracks;
+      const newSnapshot = captureSnapshot(state);
+      if (!areSnapshotsEqual(this.currentSnapshot, newSnapshot)) {
+        this.pushUndoStep(this.currentSnapshot, newSnapshot);
+      }
+    }
+  }
+
   public handleStateChange(state: any): void {
-    if (this.isApplying) return;
+    if (this.isApplying || this.isHoverPreviewing) return;
 
     // Fast-path: short-circuit if none of the tracked fields changed
     if (

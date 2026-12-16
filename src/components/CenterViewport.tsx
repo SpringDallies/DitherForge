@@ -384,6 +384,13 @@ export const CenterViewport: React.FC = () => {
   const videoCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const sourceImageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scrubRafRef = useRef<number | null>(null);
+  const scrubTargetPctRef = useRef<number>(0);
+  const scrubCurrentPctRef = useRef<number>(0);
+  const scrubSpeedPctPerMsRef = useRef<number>(0.25);
+  const scrubLastMoveTimeRef = useRef<number>(0);
+  const scrubLastFrameTimeRef = useRef<number>(0);
+  const scrubLastEmitTimeRef = useRef<number>(0);
+  const isScrubbingRef = useRef<boolean>(false);
   const trackDragRafRef = useRef<number | null>(null);
   const lastRenderMsUpdateWallRef = useRef<number>(0);
   const [showSlowDitherAnvil, setShowSlowDitherAnvil] = useState(false);
@@ -1756,6 +1763,7 @@ export const CenterViewport: React.FC = () => {
     const fullWidth = sourceImageData.width;
     const fullHeight = sourceImageData.height;
 
+    const liveZoom = useAppStore.getState().zoom;
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     const isAsciiActiveEarly = algorithmId.startsWith('ascii-') || renderMode === 'ascii';
     // Cap vector ASCII backing scale during active playback to keep HD 2500 fill-rate fast and RAM bounded
@@ -1767,15 +1775,10 @@ export const CenterViewport: React.FC = () => {
       Math.floor(16384 / Math.max(fullHeight, 1))
     );
     const asciiResolutionScale = isAsciiActiveEarly
-      ? Math.max(1, Math.min(Math.max(1, maxDimensionScale), Math.round((zoom / 100) * dpr)))
+      ? Math.max(1, Math.min(Math.max(1, maxDimensionScale), Math.round((liveZoom / 100) * dpr)))
       : 1;
     const targetCanvasW = isAsciiActiveEarly ? Math.round(fullWidth * asciiResolutionScale) : fullWidth;
     const targetCanvasH = isAsciiActiveEarly ? Math.round(fullHeight * asciiResolutionScale) : fullHeight;
-
-    if (isAsciiActiveEarly && (canvas.width !== targetCanvasW || canvas.height !== targetCanvasH)) {
-      canvas.width = targetCanvasW;
-      canvas.height = targetCanvasH;
-    }
 
     const activeTime = typeof overrideTime === 'number' ? overrideTime : useAppStore.getState().currentTime;
 
@@ -1795,6 +1798,10 @@ export const CenterViewport: React.FC = () => {
         cache.set(frameIndex, cachedFrame);
         if (isAsciiActiveEarly && cachedFrame.asciiGrid) {
           lastAsciiGridRef.current = cachedFrame.asciiGrid;
+          if (canvas.width !== targetCanvasW || canvas.height !== targetCanvasH) {
+            canvas.width = targetCanvasW;
+            canvas.height = targetCanvasH;
+          }
           renderAsciiVectorToCanvas(
             cachedFrame.asciiGrid,
             asciiSettings,
@@ -1806,6 +1813,10 @@ export const CenterViewport: React.FC = () => {
             { frameIndex, time: activeTime, fps }
           );
         } else {
+          if (canvas.width !== fullWidth || canvas.height !== fullHeight) {
+            canvas.width = fullWidth;
+            canvas.height = fullHeight;
+          }
           ctx.putImageData(cachedFrame.imageData, 0, 0);
         }
         lastRenderedFullImageRef.current = cachedFrame.imageData;
@@ -2304,7 +2315,7 @@ export const CenterViewport: React.FC = () => {
                 imgData.data,
                 fullWidth,
                 fullHeight,
-                zoom,
+                liveZoom,
                 dpr,
                 viewportPixelHandling,
                 highQualityZoom
@@ -2455,7 +2466,6 @@ export const CenterViewport: React.FC = () => {
     paletteFlipped,
     paletteInverted,
     isDraggingSlider,
-    zoom,
     setLastRenderMs,
     startDitherTimer,
     finishDitherTimer,
@@ -2469,19 +2479,22 @@ export const CenterViewport: React.FC = () => {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !sourceImageData || isRenderingRef.current) return;
+    const isAsciiActive = algorithmId.startsWith('ascii-') || renderMode === 'ascii';
     // During active wheel/smooth zoom, avoid expensive CPU resampling on every frame,
     // EXCEPT if the canvas is currently holding a downsampled buffer and we zoomed back >= 100%
     // (immediately restore full-res so zooming in never stretches a tiny buffer).
     if (isWheelZooming) {
-      const fullW = sourceImageData.width;
-      const fullH = sourceImageData.height;
-      const fullImg = lastRenderedFullImageRef.current;
-      if (zoom >= 100 && fullImg && (canvas.width !== fullW || canvas.height !== fullH)) {
-        const ctxImmediate = canvas.getContext('2d');
-        if (ctxImmediate) {
-          canvas.width = fullW;
-          canvas.height = fullH;
-          ctxImmediate.putImageData(fullImg, 0, 0);
+      if (!isAsciiActive || isOriginalView) {
+        const fullW = sourceImageData.width;
+        const fullH = sourceImageData.height;
+        const fullImg = lastRenderedFullImageRef.current;
+        if (zoom >= 100 && fullImg && (canvas.width !== fullW || canvas.height !== fullH)) {
+          const ctxImmediate = canvas.getContext('2d');
+          if (ctxImmediate) {
+            canvas.width = fullW;
+            canvas.height = fullH;
+            ctxImmediate.putImageData(fullImg, 0, 0);
+          }
         }
       }
       return;
@@ -2497,7 +2510,6 @@ export const CenterViewport: React.FC = () => {
     const height = dithered.height;
     const len = width * height * 4;
 
-    const isAsciiActive = algorithmId.startsWith('ascii-') || renderMode === 'ascii';
     const drawToCanvas = (imgData: ImageData) => {
       if (width === fullWidth && height === fullHeight) {
         lastRenderedFullImageRef.current = imgData;
@@ -2683,7 +2695,63 @@ export const CenterViewport: React.FC = () => {
     });
   }, [subdivisions, duration]);
 
-  // Ultra-smooth 60fps Playhead Scrubbing with subtle magnetic clip to ruler markers!
+  // Velocity-tracked 60/120fps Playhead Scrubbing with frame-sweep & magnetic clip to ruler markers
+  const startScrubSweep = useCallback((restart = false) => {
+    if (restart && scrubRafRef.current !== null) {
+      cancelAnimationFrame(scrubRafRef.current);
+      scrubRafRef.current = null;
+    } else if (scrubRafRef.current !== null) {
+      return;
+    }
+    scrubLastFrameTimeRef.current = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.max(1, Math.min(34, now - scrubLastFrameTimeRef.current));
+      scrubLastFrameTimeRef.current = now;
+
+      const destPct = scrubTargetPctRef.current;
+      const cur = scrubCurrentPctRef.current;
+      const diff = destPct - cur;
+
+      if (Math.abs(diff) < 0.05) {
+        scrubCurrentPctRef.current = destPct;
+        if (playheadDomRef.current) {
+          playheadDomRef.current.style.left = `${destPct.toFixed(2)}%`;
+        }
+        const finalTime = (destPct / 100) * duration;
+        window.setTimeout(() => setCurrentTime(finalTime), 0);
+        scrubRafRef.current = null;
+        return;
+      }
+
+      const adaptivePerMs = Math.max(0.35, scrubSpeedPctPerMsRef.current * 0.92);
+      const maxDelta = adaptivePerMs * dt;
+      const easeDelta = diff * 0.55;
+      const stepDelta =
+        Math.abs(diff) <= maxDelta
+          ? easeDelta
+          : Math.sign(diff) * Math.max(Math.abs(easeDelta), maxDelta);
+
+      const next = Math.abs(stepDelta) >= Math.abs(diff) ? destPct : cur + stepDelta;
+      scrubCurrentPctRef.current = next;
+      scrubSpeedPctPerMsRef.current *= 0.9;
+
+      if (playheadDomRef.current) {
+        playheadDomRef.current.style.left = `${next.toFixed(2)}%`;
+      }
+
+      if (now - scrubLastEmitTimeRef.current >= 48) {
+        scrubLastEmitTimeRef.current = now;
+        const nextTime = (next / 100) * duration;
+        window.setTimeout(() => setCurrentTime(nextTime), 0);
+      }
+
+      scrubRafRef.current = requestAnimationFrame(tick);
+    };
+
+    scrubRafRef.current = requestAnimationFrame(tick);
+  }, [duration, setCurrentTime]);
+
   const updateScrubFromClientX = useCallback((clientX: number, disableClip = false, flushImmediate = false) => {
     const el = timelineInnerRef.current;
     if (!el) return;
@@ -2700,27 +2768,38 @@ export const CenterViewport: React.FC = () => {
       }
     }
 
-    // Immediately update playhead DOM position with zero React latency
-    if (playheadDomRef.current) {
-      playheadDomRef.current.style.left = `${ratio * 100}%`;
-    }
-
-    const nextTime = ratio * duration;
-    if (scrubRafRef.current !== null) {
-      cancelAnimationFrame(scrubRafRef.current);
-      scrubRafRef.current = null;
-    }
-    if (flushImmediate) {
-      setCurrentTime(nextTime);
+    const nextPct = ratio * 100;
+    const now = performance.now();
+    if (!flushImmediate && scrubLastMoveTimeRef.current > 0) {
+      const dt = Math.max(4, now - scrubLastMoveTimeRef.current);
+      const dxPct = Math.abs(nextPct - scrubTargetPctRef.current);
+      scrubSpeedPctPerMsRef.current = scrubSpeedPctPerMsRef.current * 0.5 + (dxPct / dt) * 0.5;
     } else {
-      scrubRafRef.current = requestAnimationFrame(() => {
-        setCurrentTime(nextTime);
-        scrubRafRef.current = null;
-      });
+      scrubSpeedPctPerMsRef.current = 0.4;
+      if (!isScrubbingRef.current && scrubRafRef.current === null) {
+        const curTime = useAppStore.getState().currentTime;
+        const curRatio = duration > 0 ? Math.max(0, Math.min(1, curTime / duration)) : 0;
+        scrubCurrentPctRef.current = curRatio * 100;
+      }
     }
-  }, [duration, subdivisions, setCurrentTime]);
+    scrubLastMoveTimeRef.current = now;
+    scrubTargetPctRef.current = nextPct;
+
+    if (flushImmediate) {
+      setCurrentTime(ratio * duration);
+      if (Math.abs(nextPct - scrubCurrentPctRef.current) >= 0.05) {
+        startScrubSweep(false);
+      } else if (playheadDomRef.current) {
+        scrubCurrentPctRef.current = nextPct;
+        playheadDomRef.current.style.left = `${nextPct.toFixed(2)}%`;
+      }
+    } else {
+      startScrubSweep(false);
+    }
+  }, [duration, subdivisions, setCurrentTime, startScrubSweep]);
 
   useEffect(() => {
+    isScrubbingRef.current = isScrubbingTimeline;
     if (!isScrubbingTimeline) return;
     const onMove = (e: MouseEvent) => updateScrubFromClientX(e.clientX, e.shiftKey, false);
     const onUp = (e: MouseEvent) => {
@@ -3456,6 +3535,7 @@ export const CenterViewport: React.FC = () => {
               onMouseDown={(e) => {
                 if (e.button !== 0) return;
                 if (!(e.target as HTMLElement).closest('.df-track-bar')) {
+                  isScrubbingRef.current = true;
                   setIsScrubbingTimeline(true);
                   updateScrubFromClientX(e.clientX, e.shiftKey, false);
                 }
@@ -3484,7 +3564,11 @@ export const CenterViewport: React.FC = () => {
                   <div
                     ref={playheadDomRef}
                     className="df-playhead-line"
-                    style={{ left: `${playheadPercent}%` }}
+                    style={
+                      isScrubbingTimeline || scrubRafRef.current !== null
+                        ? undefined
+                        : { left: `${playheadPercent}%` }
+                    }
                   >
                     <div className="df-playhead-cap" />
                   </div>

@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useId } from 'react';
 import { X } from 'lucide-react';
 import { useAppStore } from '../../state/useAppStore';
+import { historyManager } from '../../state/historyManager';
 import { areAnimationsEnabled } from '../dialogs/SettingsDialog';
 
 export interface DropdownItem {
@@ -17,6 +18,7 @@ export interface DropdownProps {
   onChange: (id: string) => void;
   onHoverItem?: (id: string | null) => void;
   onClose?: () => void;
+  previewOnHover?: boolean;
   placeholder?: string;
   className?: string;
   width?: number | string;
@@ -39,6 +41,7 @@ export const Dropdown: React.FC<DropdownProps> = ({
   onChange,
   onHoverItem,
   onClose,
+  previewOnHover = false,
   placeholder = 'Select...',
   className = '',
   width,
@@ -61,6 +64,17 @@ export const Dropdown: React.FC<DropdownProps> = ({
   const panelRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+  const preHoverValueRef = useRef<string | null>(null);
+  const didHoverPreviewRef = useRef(false);
+  const committedSelectionRef = useRef(false);
+
+  const clearHoverTimer = () => {
+    if (hoverTimerRef.current !== null) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
 
   const selectedItem = useMemo(
     () => items.find((item) => item.id === value),
@@ -85,6 +99,9 @@ export const Dropdown: React.FC<DropdownProps> = ({
       closeTimerRef.current = null;
     }
     setIsClosing(false);
+    preHoverValueRef.current = value;
+    didHoverPreviewRef.current = false;
+    committedSelectionRef.current = false;
     if (containerRef.current) {
       const rect = containerRef.current.getBoundingClientRect();
       const spaceBelow = window.innerHeight - rect.bottom;
@@ -97,11 +114,24 @@ export const Dropdown: React.FC<DropdownProps> = ({
     setActiveDropdownId(dropdownId);
   };
 
+  const restoreHoverPreviewIfNeeded = () => {
+    if (previewOnHover && didHoverPreviewRef.current && !committedSelectionRef.current && preHoverValueRef.current !== null) {
+      didHoverPreviewRef.current = false;
+      onChange(preHoverValueRef.current);
+      historyManager.setHoverPreviewing(false);
+    }
+  };
+
   const closeDropdown = (immediate = false) => {
+    clearHoverTimer();
     if (closeTimerRef.current) {
       clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
     }
+    restoreHoverPreviewIfNeeded();
+    preHoverValueRef.current = null;
+    committedSelectionRef.current = false;
+    didHoverPreviewRef.current = false;
     if (activeDropdownId === dropdownId) {
       setActiveDropdownId(null);
     }
@@ -125,10 +155,15 @@ export const Dropdown: React.FC<DropdownProps> = ({
   // If another dropdown opens anywhere in the app, cancel closing and unmount immediately (no overlap!)
   useEffect(() => {
     if (activeDropdownId !== null && activeDropdownId !== dropdownId) {
+      clearHoverTimer();
       if (closeTimerRef.current) {
         clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
       }
+      restoreHoverPreviewIfNeeded();
+      preHoverValueRef.current = null;
+      committedSelectionRef.current = false;
+      didHoverPreviewRef.current = false;
       setIsClosing(false);
       setSearch('');
       onHoverItem?.(null);
@@ -137,6 +172,7 @@ export const Dropdown: React.FC<DropdownProps> = ({
 
   useEffect(() => {
     return () => {
+      clearHoverTimer();
       if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
     };
   }, []);
@@ -275,7 +311,11 @@ export const Dropdown: React.FC<DropdownProps> = ({
           data-lenis-prevent
           onWheel={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
-          onMouseLeave={() => onHoverItem?.(null)}
+          onMouseLeave={() => {
+            clearHoverTimer();
+            onHoverItem?.(null);
+            restoreHoverPreviewIfNeeded();
+          }}
         >
           {searchable ? (
             <>
@@ -304,7 +344,18 @@ export const Dropdown: React.FC<DropdownProps> = ({
                           aria-selected={isSelected}
                           className={`custom-dropdown-item ${isSelected ? 'selected' : ''}`}
                           onMouseEnter={() => {
-                            onHoverItem?.(item.id);
+                            clearHoverTimer();
+                            if (!isClosing) {
+                              hoverTimerRef.current = window.setTimeout(() => {
+                                hoverTimerRef.current = null;
+                                onHoverItem?.(item.id);
+                                if (previewOnHover) {
+                                  didHoverPreviewRef.current = true;
+                                  historyManager.setHoverPreviewing(true);
+                                  onChange(item.id);
+                                }
+                              }, 500);
+                            }
                           }}
                           onMouseDown={(e) => {
                             e.stopPropagation();
@@ -312,7 +363,13 @@ export const Dropdown: React.FC<DropdownProps> = ({
                           onClick={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
+                            clearHoverTimer();
+                            committedSelectionRef.current = true;
+                            didHoverPreviewRef.current = false;
                             onChange(item.id);
+                            if (previewOnHover) {
+                              historyManager.setHoverPreviewing(false);
+                            }
                             closeDropdown();
                           }}
                         >
@@ -361,7 +418,18 @@ export const Dropdown: React.FC<DropdownProps> = ({
                       aria-selected={isSelected}
                       className={`custom-dropdown-item ${isSelected ? 'selected' : ''}`}
                       onMouseEnter={() => {
-                        onHoverItem?.(item.id);
+                        clearHoverTimer();
+                        if (!isClosing) {
+                          hoverTimerRef.current = window.setTimeout(() => {
+                            hoverTimerRef.current = null;
+                            onHoverItem?.(item.id);
+                            if (previewOnHover) {
+                              didHoverPreviewRef.current = true;
+                              historyManager.setHoverPreviewing(true);
+                              onChange(item.id);
+                            }
+                          }, 500);
+                        }
                       }}
                       onMouseDown={(e) => {
                         e.stopPropagation();
@@ -369,7 +437,13 @@ export const Dropdown: React.FC<DropdownProps> = ({
                       onClick={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
+                        clearHoverTimer();
+                        committedSelectionRef.current = true;
+                        didHoverPreviewRef.current = false;
                         onChange(item.id);
+                        if (previewOnHover) {
+                          historyManager.setHoverPreviewing(false);
+                        }
                         closeDropdown();
                       }}
                     >

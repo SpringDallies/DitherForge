@@ -11,6 +11,17 @@ import { Dropdown } from './common/Dropdown';
 import { TerminalWindow } from './common/TerminalWindow';
 import { LoadingScreen } from './common/LoadingScreen';
 import { getStoredSettings, DitherForgeSettings } from './dialogs/SettingsDialog';
+import {
+  computeWheelZoom,
+  clampZoomSmoothing,
+  normalizeViewportZoomMode,
+  normalizeViewportZoomAnchor,
+  normalizeViewportPixelHandling,
+  resolveViewportCanvasStyle,
+  resampleViewportImageData,
+  type ViewportPixelHandling,
+  type ViewportZoomMode,
+} from '../utils/viewportZoom';
 import { downsampleAreaGamma } from '../utils/areaDownsample';
 // @ts-ignore
 import { applyDitherAlgorithm } from '../dither-engine/algorithms.js';
@@ -528,15 +539,24 @@ export const CenterViewport: React.FC = () => {
   const [highQualityZoom, setHighQualityZoom] = useState<boolean>(() => {
     return getStoredSettings().highQualityZoom !== false;
   });
+  const [viewportPixelHandling, setViewportPixelHandling] = useState<ViewportPixelHandling>(() => {
+    return normalizeViewportPixelHandling(getStoredSettings().viewportZoomPixelHandling);
+  });
+  const [viewportZoomMode, setViewportZoomMode] = useState<ViewportZoomMode>(() => {
+    return normalizeViewportZoomMode(getStoredSettings().viewportZoomMode);
+  });
 
   useEffect(() => {
     const handleSettingsChanged = (e: Event) => {
       const customEvent = e as CustomEvent<DitherForgeSettings>;
-      if (customEvent.detail && typeof customEvent.detail.highQualityZoom === 'boolean') {
-        setHighQualityZoom(customEvent.detail.highQualityZoom);
+      const detail = customEvent.detail || getStoredSettings();
+      if (typeof detail.highQualityZoom === 'boolean') {
+        setHighQualityZoom(detail.highQualityZoom);
       } else {
         setHighQualityZoom(getStoredSettings().highQualityZoom !== false);
       }
+      setViewportPixelHandling(normalizeViewportPixelHandling(detail.viewportZoomPixelHandling));
+      setViewportZoomMode(normalizeViewportZoomMode(detail.viewportZoomMode));
     };
     window.addEventListener('ditherforge_settings_changed', handleSettingsChanged);
     return () => {
@@ -544,8 +564,14 @@ export const CenterViewport: React.FC = () => {
     };
   }, []);
 
-  const isSmoothDownscale = highQualityZoom && zoom < 100;
-  const imageRenderingValue = isSmoothDownscale ? 'auto' : 'pixelated';
+  const isAsciiViewport = algorithmId.startsWith('ascii-') || renderMode === 'ascii';
+  const resolvedCanvasStyle = resolveViewportCanvasStyle(
+    viewportPixelHandling,
+    highQualityZoom,
+    zoom,
+    isAsciiViewport
+  );
+  const isSmoothDownscale = resolvedCanvasStyle.smoothDownscale;
 
   const [isDragOver, setIsDragOver] = useState(false);
   const isDraggingRef = useRef(false);
@@ -554,6 +580,24 @@ export const CenterViewport: React.FC = () => {
   const rafIdRef = useRef<number | null>(null);
   const [isWheelZooming, setIsWheelZooming] = useState(false);
   const wheelZoomTimeoutRef = useRef<number | null>(null);
+  const smoothZoomRef = useRef<{
+    targetZoom: number;
+    targetPanX: number;
+    targetPanY: number;
+    curZoom: number;
+    curPanX: number;
+    curPanY: number;
+    rafId: number | null;
+    lastTime: number;
+  } | null>(null);
+
+  const cancelSmoothZoom = useCallback(() => {
+    const s = smoothZoomRef.current;
+    if (s && s.rafId !== null) {
+      cancelAnimationFrame(s.rafId);
+    }
+    smoothZoomRef.current = null;
+  }, []);
   const isRenderingFrameRef = useRef(false);
   const timecodeCurrentRef = useRef<HTMLSpanElement | null>(null);
   const lastRenderedFullImageRef = useRef<ImageData | null>(null);
@@ -1167,6 +1211,7 @@ export const CenterViewport: React.FC = () => {
     if (isElementUI(targetEl)) return;
 
     e.preventDefault();
+    cancelSmoothZoom();
     isDraggingRef.current = true;
     dragStartRef.current = { x: e.clientX - panRef.current.x, y: e.clientY - panRef.current.y };
     try {
@@ -1219,57 +1264,235 @@ export const CenterViewport: React.FC = () => {
     const container = containerRef.current;
     if (!container) return;
 
-    const handleNativeWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.15 : 0.85;
+    const applyTargetZoom = (
+      newZoom: number,
+      newPanX: number,
+      newPanY: number,
+      eased: boolean,
+      smoothing: number
+    ) => {
       const state = useAppStore.getState();
-      const newZoom = Math.max(10, Math.min(3200, Math.round(state.zoom * factor)));
-      if (newZoom === state.zoom) return;
-
-      let unpannedStageCenterX: number;
-      let unpannedStageCenterY: number;
-
-      if (stageRef.current) {
-        const stageRect = stageRef.current.getBoundingClientRect();
-        unpannedStageCenterX = (stageRect.left + stageRect.width / 2) - state.panX;
-        unpannedStageCenterY = (stageRect.top + stageRect.height / 2) - state.panY;
-      } else {
-        const rect = container.getBoundingClientRect();
-        const padRight = state.sidebarWidth + 14;
-        const padTop = 38;
-        const padBottom = (state.appMode === 'animation' && state.hasConfiguredAnimation) ? 252 : 0;
-        unpannedStageCenterX = rect.left + (rect.width - padRight) / 2;
-        unpannedStageCenterY = rect.top + padTop + (rect.height - padTop - padBottom) / 2;
-      }
-
-      const cursorX = e.clientX - unpannedStageCenterX;
-      const cursorY = e.clientY - unpannedStageCenterY;
-
-      const zoomRatio = newZoom / state.zoom;
-      const newPanX = Math.round(cursorX - (cursorX - state.panX) * zoomRatio);
-      const newPanY = Math.round(cursorY - (cursorY - state.panY) * zoomRatio);
-
       setIsWheelZooming(true);
       if (wheelZoomTimeoutRef.current) {
         clearTimeout(wheelZoomTimeoutRef.current);
       }
-      wheelZoomTimeoutRef.current = window.setTimeout(() => {
-        setIsWheelZooming(false);
-        wheelZoomTimeoutRef.current = null;
-      }, 80);
 
-      setZoom(newZoom);
-      setPan(newPanX, newPanY);
+      if (eased) {
+        const current = smoothZoomRef.current;
+        if (current) {
+          current.targetZoom = newZoom;
+          current.targetPanX = newPanX;
+          current.targetPanY = newPanY;
+        } else {
+          const smoothState = {
+            targetZoom: newZoom,
+            targetPanX: newPanX,
+            targetPanY: newPanY,
+            curZoom: state.zoom,
+            curPanX: state.panX,
+            curPanY: state.panY,
+            rafId: null as number | null,
+            lastTime: performance.now(),
+          };
+          smoothZoomRef.current = smoothState;
+
+          const stepSmoothZoom = (now: number) => {
+            const s = smoothZoomRef.current;
+            if (!s) return;
+            const dt = Math.min(0.05, Math.max(0.004, (now - s.lastTime) / 1000));
+            s.lastTime = now;
+            const glideRate = 22 / smoothing;
+            const alpha = 1 - Math.exp(-glideRate * dt);
+
+            s.curZoom += (s.targetZoom - s.curZoom) * alpha;
+            s.curPanX += (s.targetPanX - s.curPanX) * alpha;
+            s.curPanY += (s.targetPanY - s.curPanY) * alpha;
+
+            const done =
+              Math.abs(s.targetZoom - s.curZoom) < 0.35 &&
+              Math.abs(s.targetPanX - s.curPanX) < 0.5 &&
+              Math.abs(s.targetPanY - s.curPanY) < 0.5;
+
+            if (done) {
+              setZoom(s.targetZoom);
+              setPan(s.targetPanX, s.targetPanY);
+              smoothZoomRef.current = null;
+              setIsWheelZooming(false);
+              return;
+            }
+
+            setZoom(Math.round(s.curZoom));
+            setPan(Math.round(s.curPanX), Math.round(s.curPanY));
+            s.rafId = requestAnimationFrame(stepSmoothZoom);
+          };
+
+          smoothState.rafId = requestAnimationFrame(stepSmoothZoom);
+        }
+
+        wheelZoomTimeoutRef.current = window.setTimeout(() => {
+          if (!smoothZoomRef.current) {
+            setIsWheelZooming(false);
+          }
+          wheelZoomTimeoutRef.current = null;
+        }, 180);
+      } else {
+        cancelSmoothZoom();
+        wheelZoomTimeoutRef.current = window.setTimeout(() => {
+          setIsWheelZooming(false);
+          wheelZoomTimeoutRef.current = null;
+        }, 80);
+        setZoom(newZoom);
+        setPan(newPanX, newPanY);
+      }
+    };
+
+    const handleNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const storedSettings = getStoredSettings();
+      const zoomMode = normalizeViewportZoomMode(storedSettings.viewportZoomMode);
+      const anchorOverride = normalizeViewportZoomAnchor(storedSettings.viewportZoomAnchor);
+      const smoothing = clampZoomSmoothing(storedSettings.viewportZoomSmoothing);
+      const state = useAppStore.getState();
+
+      const activeSmooth = zoomMode === 'smooth' ? smoothZoomRef.current : null;
+      const baseZoom = activeSmooth ? activeSmooth.targetZoom : state.zoom;
+      const basePanX = activeSmooth ? activeSmooth.targetPanX : state.panX;
+      const basePanY = activeSmooth ? activeSmooth.targetPanY : state.panY;
+
+      const { newZoom, anchor, eased } = computeWheelZoom(baseZoom, e.deltaY, zoomMode, {
+        speed: storedSettings.viewportZoomSpeed,
+        anchorOverride,
+      });
+      if (newZoom === baseZoom) return;
+
+      let newPanX = basePanX;
+      let newPanY = basePanY;
+
+      if (anchor === 'cursor') {
+        let unpannedStageCenterX: number;
+        let unpannedStageCenterY: number;
+
+        if (stageRef.current) {
+          const stageRect = stageRef.current.getBoundingClientRect();
+          unpannedStageCenterX = (stageRect.left + stageRect.width / 2) - state.panX;
+          unpannedStageCenterY = (stageRect.top + stageRect.height / 2) - state.panY;
+        } else {
+          const rect = container.getBoundingClientRect();
+          const padRight = state.sidebarWidth + 14;
+          const padTop = 38;
+          const padBottom = (state.appMode === 'animation' && state.hasConfiguredAnimation) ? 252 : 0;
+          unpannedStageCenterX = rect.left + (rect.width - padRight) / 2;
+          unpannedStageCenterY = rect.top + padTop + (rect.height - padTop - padBottom) / 2;
+        }
+
+        const cursorX = e.clientX - unpannedStageCenterX;
+        const cursorY = e.clientY - unpannedStageCenterY;
+        const zoomRatio = newZoom / baseZoom;
+        newPanX = Math.round(cursorX - (cursorX - basePanX) * zoomRatio);
+        newPanY = Math.round(cursorY - (cursorY - basePanY) * zoomRatio);
+      }
+
+      applyTargetZoom(newZoom, newPanX, newPanY, eased, smoothing);
     };
 
     container.addEventListener('wheel', handleNativeWheel, { passive: false });
     return () => {
       container.removeEventListener('wheel', handleNativeWheel);
+      cancelSmoothZoom();
       if (wheelZoomTimeoutRef.current) {
         clearTimeout(wheelZoomTimeoutRef.current);
       }
     };
-  }, [setZoom, setPan]);
+  }, [setZoom, setPan, cancelSmoothZoom]);
+
+  // Independent listener for menu / keyboard zoom-to events (1:1, Ctrl+=, Ctrl+-)
+  useEffect(() => {
+    const handleZoomToEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ zoom: number; panX?: number; panY?: number }>).detail;
+      if (!detail || typeof detail.zoom !== 'number') return;
+      const storedSettings = getStoredSettings();
+      const zoomMode = normalizeViewportZoomMode(storedSettings.viewportZoomMode);
+      const smoothing = clampZoomSmoothing(storedSettings.viewportZoomSmoothing);
+      const state = useAppStore.getState();
+      const targetPanX = typeof detail.panX === 'number' ? detail.panX : state.panX;
+      const targetPanY = typeof detail.panY === 'number' ? detail.panY : state.panY;
+
+      if (zoomMode !== 'smooth') {
+        cancelSmoothZoom();
+        setZoom(detail.zoom);
+        setPan(targetPanX, targetPanY);
+        return;
+      }
+
+      setIsWheelZooming(true);
+      if (wheelZoomTimeoutRef.current) {
+        clearTimeout(wheelZoomTimeoutRef.current);
+      }
+
+      const current = smoothZoomRef.current;
+      if (current) {
+        current.targetZoom = detail.zoom;
+        current.targetPanX = targetPanX;
+        current.targetPanY = targetPanY;
+      } else {
+        const smoothState = {
+          targetZoom: detail.zoom,
+          targetPanX,
+          targetPanY,
+          curZoom: state.zoom,
+          curPanX: state.panX,
+          curPanY: state.panY,
+          rafId: null as number | null,
+          lastTime: performance.now(),
+        };
+        smoothZoomRef.current = smoothState;
+
+        const stepSmoothZoom = (now: number) => {
+          const s = smoothZoomRef.current;
+          if (!s) return;
+          const dt = Math.min(0.05, Math.max(0.004, (now - s.lastTime) / 1000));
+          s.lastTime = now;
+          const glideRate = 22 / smoothing;
+          const alpha = 1 - Math.exp(-glideRate * dt);
+
+          s.curZoom += (s.targetZoom - s.curZoom) * alpha;
+          s.curPanX += (s.targetPanX - s.curPanX) * alpha;
+          s.curPanY += (s.targetPanY - s.curPanY) * alpha;
+
+          const done =
+            Math.abs(s.targetZoom - s.curZoom) < 0.35 &&
+            Math.abs(s.targetPanX - s.curPanX) < 0.5 &&
+            Math.abs(s.targetPanY - s.curPanY) < 0.5;
+
+          if (done) {
+            setZoom(s.targetZoom);
+            setPan(s.targetPanX, s.targetPanY);
+            smoothZoomRef.current = null;
+            setIsWheelZooming(false);
+            return;
+          }
+
+          setZoom(Math.round(s.curZoom));
+          setPan(Math.round(s.curPanX), Math.round(s.curPanY));
+          s.rafId = requestAnimationFrame(stepSmoothZoom);
+        };
+
+        smoothState.rafId = requestAnimationFrame(stepSmoothZoom);
+      }
+
+      wheelZoomTimeoutRef.current = window.setTimeout(() => {
+        if (!smoothZoomRef.current) {
+          setIsWheelZooming(false);
+        }
+        wheelZoomTimeoutRef.current = null;
+      }, 180);
+    };
+
+    window.addEventListener('ditherforge_viewport_zoom_to', handleZoomToEvent);
+    return () => {
+      window.removeEventListener('ditherforge_viewport_zoom_to', handleZoomToEvent);
+    };
+  }, [setZoom, setPan, cancelSmoothZoom]);
 
   // Handle Both Image, Project (.ditherforge), and MP4/Video File Drops & Imports!
   const processMediaFile = useCallback((file: File) => {
@@ -1549,7 +1772,7 @@ export const CenterViewport: React.FC = () => {
     const targetCanvasW = isAsciiActiveEarly ? Math.round(fullWidth * asciiResolutionScale) : fullWidth;
     const targetCanvasH = isAsciiActiveEarly ? Math.round(fullHeight * asciiResolutionScale) : fullHeight;
 
-    if (canvas.width !== targetCanvasW || canvas.height !== targetCanvasH) {
+    if (isAsciiActiveEarly && (canvas.width !== targetCanvasW || canvas.height !== targetCanvasH)) {
       canvas.width = targetCanvasW;
       canvas.height = targetCanvasH;
     }
@@ -2075,11 +2298,43 @@ export const CenterViewport: React.FC = () => {
             { frameIndex, time: activeTime, fps, palette }
           );
         } else {
-          if (canvas.width !== fullWidth || canvas.height !== fullHeight) {
-            canvas.width = fullWidth;
-            canvas.height = fullHeight;
+          const resampled = isWheelZooming
+            ? { data: imgData.data, width: fullWidth, height: fullHeight }
+            : resampleViewportImageData(
+                imgData.data,
+                fullWidth,
+                fullHeight,
+                zoom,
+                dpr,
+                viewportPixelHandling,
+                highQualityZoom
+              );
+          try {
+            if (resampled.width === fullWidth && resampled.height === fullHeight) {
+              if (canvas.width !== fullWidth || canvas.height !== fullHeight) {
+                canvas.width = fullWidth;
+                canvas.height = fullHeight;
+              }
+              ctx.putImageData(imgData, 0, 0);
+            } else {
+              const outImg = new ImageData(
+                new Uint8ClampedArray(resampled.data),
+                resampled.width,
+                resampled.height
+              );
+              if (canvas.width !== resampled.width || canvas.height !== resampled.height) {
+                canvas.width = resampled.width;
+                canvas.height = resampled.height;
+              }
+              ctx.putImageData(outImg, 0, 0);
+            }
+          } catch {
+            if (canvas.width !== fullWidth || canvas.height !== fullHeight) {
+              canvas.width = fullWidth;
+              canvas.height = fullHeight;
+            }
+            ctx.putImageData(imgData, 0, 0);
           }
-          ctx.putImageData(imgData, 0, 0);
         }
       } else {
         if (canvas.width !== fullWidth || canvas.height !== fullHeight) {
@@ -2214,6 +2469,23 @@ export const CenterViewport: React.FC = () => {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !sourceImageData || isRenderingRef.current) return;
+    // During active wheel/smooth zoom, avoid expensive CPU resampling on every frame,
+    // EXCEPT if the canvas is currently holding a downsampled buffer and we zoomed back >= 100%
+    // (immediately restore full-res so zooming in never stretches a tiny buffer).
+    if (isWheelZooming) {
+      const fullW = sourceImageData.width;
+      const fullH = sourceImageData.height;
+      const fullImg = lastRenderedFullImageRef.current;
+      if (zoom >= 100 && fullImg && (canvas.width !== fullW || canvas.height !== fullH)) {
+        const ctxImmediate = canvas.getContext('2d');
+        if (ctxImmediate) {
+          canvas.width = fullW;
+          canvas.height = fullH;
+          ctxImmediate.putImageData(fullImg, 0, 0);
+        }
+      }
+      return;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const dithered = lastDitheredImageRef.current;
@@ -2257,11 +2529,43 @@ export const CenterViewport: React.FC = () => {
             { frameIndex: 0, time: 0, fps: 30 }
           );
         } else {
-          if (canvas.width !== fullWidth || canvas.height !== fullHeight) {
-            canvas.width = fullWidth;
-            canvas.height = fullHeight;
+          const resampled = isWheelZooming
+            ? { data: imgData.data, width: fullWidth, height: fullHeight }
+            : resampleViewportImageData(
+                imgData.data,
+                fullWidth,
+                fullHeight,
+                zoom,
+                dpr,
+                viewportPixelHandling,
+                highQualityZoom
+              );
+          try {
+            if (resampled.width === fullWidth && resampled.height === fullHeight) {
+              if (canvas.width !== fullWidth || canvas.height !== fullHeight) {
+                canvas.width = fullWidth;
+                canvas.height = fullHeight;
+              }
+              ctx.putImageData(imgData, 0, 0);
+            } else {
+              const outImg = new ImageData(
+                new Uint8ClampedArray(resampled.data),
+                resampled.width,
+                resampled.height
+              );
+              if (canvas.width !== resampled.width || canvas.height !== resampled.height) {
+                canvas.width = resampled.width;
+                canvas.height = resampled.height;
+              }
+              ctx.putImageData(outImg, 0, 0);
+            }
+          } catch {
+            if (canvas.width !== fullWidth || canvas.height !== fullHeight) {
+              canvas.width = fullWidth;
+              canvas.height = fullHeight;
+            }
+            ctx.putImageData(imgData, 0, 0);
           }
-          ctx.putImageData(imgData, 0, 0);
         }
       } else {
         if (canvas.width !== fullWidth || canvas.height !== fullHeight) {
@@ -2309,7 +2613,7 @@ export const CenterViewport: React.FC = () => {
     } else {
       drawToCanvas(dithered);
     }
-  }, [showBeforeAfter, splitRatio, isOriginalView, sourceImageData, zoom, algorithmId, renderMode, asciiSettings]);
+  }, [showBeforeAfter, splitRatio, isOriginalView, sourceImageData, zoom, algorithmId, renderMode, asciiSettings, viewportPixelHandling, highQualityZoom, isWheelZooming]);
 
   // Clean up slow dither & dwell timers on unmount
   useEffect(() => {
@@ -2634,7 +2938,7 @@ export const CenterViewport: React.FC = () => {
               display: 'inline-block',
               transform: `translate3d(${panX}px, ${panY}px, 0) scale(${zoom / 100})`,
               transformOrigin: 'center center',
-              transition: isWheelZooming ? 'transform 0.05s ease-out' : 'none',
+              transition: isWheelZooming && viewportZoomMode !== 'smooth' ? 'transform 0.05s ease-out' : 'none',
               willChange: 'transform',
               userSelect: 'none'
             }}
@@ -2649,7 +2953,7 @@ export const CenterViewport: React.FC = () => {
                 display: 'block',
                 width: sourceImageData ? `${sourceImageData.width}px` : undefined,
                 height: sourceImageData ? `${sourceImageData.height}px` : undefined,
-                imageRendering: isSmoothDownscale || algorithmId.startsWith('ascii-') || renderMode === 'ascii' ? 'auto' : 'pixelated'
+                imageRendering: resolvedCanvasStyle.imageRendering,
               }}
             />
             {showSlowDitherAnvil && !sourceImageData && (

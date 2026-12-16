@@ -5,6 +5,19 @@ import { Dropdown } from '../common/Dropdown';
 import { TerminalWindow } from '../common/TerminalWindow';
 import { useAppStore } from '../../state/useAppStore';
 import { EngineBridge } from '../../services/EngineBridge';
+import {
+  VIEWPORT_ZOOM_MODES,
+  VIEWPORT_ZOOM_ANCHORS,
+  VIEWPORT_PIXEL_HANDLINGS,
+  clampZoomSpeed,
+  clampZoomSmoothing,
+  normalizeViewportZoomMode,
+  normalizeViewportZoomAnchor,
+  normalizeViewportPixelHandling,
+  type ViewportZoomMode,
+  type ViewportZoomAnchor,
+  type ViewportPixelHandling,
+} from '../../utils/viewportZoom';
 import { invoke } from '@tauri-apps/api/core';
 // @ts-ignore
 import { ALGORITHM_REGISTRY } from '../../dither-engine/algorithms.js';
@@ -37,6 +50,11 @@ export interface DitherForgeSettings {
   shadows: boolean;
   animations: boolean;
   highQualityZoom: boolean;
+  viewportZoomMode?: ViewportZoomMode;
+  viewportZoomSpeed?: number;
+  viewportZoomSmoothing?: number;
+  viewportZoomAnchor?: ViewportZoomAnchor;
+  viewportZoomPixelHandling?: ViewportPixelHandling;
   uiSkin: string;
   shapeCheckboxes?: boolean;
   customAccentOverride?: string;
@@ -72,6 +90,11 @@ export const DEFAULT_SETTINGS: DitherForgeSettings = {
   shadows: true,
   animations: true,
   highQualityZoom: true,
+  viewportZoomMode: 'smooth',
+  viewportZoomSpeed: 1.0,
+  viewportZoomSmoothing: 1.0,
+  viewportZoomAnchor: 'auto',
+  viewportZoomPixelHandling: 'area',
   uiSkin: 'default',
   // Default Logo Settings
   logoMode: '2d',
@@ -103,6 +126,14 @@ export function applyPerformanceSettings(settings: DitherForgeSettings): void {
   document.documentElement.setAttribute('data-shadows', settings.shadows !== false ? 'true' : 'false');
   document.documentElement.setAttribute('data-animations', settings.animations !== false ? 'true' : 'false');
   document.documentElement.setAttribute('data-high-quality-zoom', settings.highQualityZoom !== false ? 'true' : 'false');
+  document.documentElement.setAttribute(
+    'data-viewport-zoom-mode',
+    normalizeViewportZoomMode(settings.viewportZoomMode)
+  );
+  document.documentElement.setAttribute(
+    'data-viewport-pixel-handling',
+    normalizeViewportPixelHandling(settings.viewportZoomPixelHandling)
+  );
   document.documentElement.setAttribute('data-scroll-fade', settings.scrollFade !== false ? 'true' : 'false');
   document.documentElement.setAttribute('data-slider-holder', settings.sliderHolder !== false ? 'true' : 'false');
   document.documentElement.setAttribute('data-ui-skin', settings.uiSkin || 'default');
@@ -499,6 +530,118 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                   { id: 'enabled', label: 'Enabled' },
                   { id: 'disabled', label: 'Disabled' }
                 ]}
+              />
+            </div>
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-label">Viewport zoom behavior</div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', marginTop: '2px' }}>
+                  Choose how mouse wheel, shortcuts, and HUD zoom controls scale the canvas.
+                </div>
+              </div>
+              <Dropdown
+                width={140}
+                value={normalizeViewportZoomMode(settings.viewportZoomMode)}
+                onChange={(val) => updateSetting('viewportZoomMode', normalizeViewportZoomMode(val))}
+                items={VIEWPORT_ZOOM_MODES.map((m) => ({
+                  id: m.id,
+                  label: m.label
+                }))}
+              />
+            </div>
+
+            <div className="settings-row">
+              <div style={{ flex: 1, paddingRight: '16px' }}>
+                <div className="settings-label">Zoom speed</div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', marginTop: '2px' }}>
+                  Adjust wheel &amp; shortcut zoom sensitivity across all zoom modes.
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '180px', flexShrink: 0, paddingRight: '6px' }}>
+                <input
+                  type="range"
+                  className="control-slider"
+                  min="0.5"
+                  max="2"
+                  step="0.05"
+                  value={clampZoomSpeed(settings.viewportZoomSpeed)}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    '--slider-fill': `${((clampZoomSpeed(settings.viewportZoomSpeed) - 0.5) / 1.5) * 100}%`
+                  } as React.CSSProperties}
+                  onChange={(e) => updateSetting('viewportZoomSpeed', parseFloat(e.target.value))}
+                />
+                <span style={{ fontSize: '0.75rem', fontFamily: 'var(--font-mono)', minWidth: '40px', textAlign: 'right', color: 'var(--text-main)' }}>
+                  {Math.round(clampZoomSpeed(settings.viewportZoomSpeed) * 100)}%
+                </span>
+              </div>
+            </div>
+
+            {normalizeViewportZoomMode(settings.viewportZoomMode) === 'smooth' && (
+              <div className="settings-row">
+                <div style={{ flex: 1, paddingRight: '16px' }}>
+                  <div className="settings-label">Smooth zoom glide</div>
+                  <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', marginTop: '2px' }}>
+                    Controls momentum damping when gliding toward the target zoom.
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '180px', flexShrink: 0, paddingRight: '6px' }}>
+                  <input
+                    type="range"
+                    className="control-slider"
+                    min="0.3"
+                    max="2"
+                    step="0.05"
+                    value={clampZoomSmoothing(settings.viewportZoomSmoothing)}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      '--slider-fill': `${((clampZoomSmoothing(settings.viewportZoomSmoothing) - 0.3) / 1.7) * 100}%`
+                    } as React.CSSProperties}
+                    onChange={(e) => updateSetting('viewportZoomSmoothing', parseFloat(e.target.value))}
+                  />
+                  <span style={{ fontSize: '0.75rem', fontFamily: 'var(--font-mono)', minWidth: '40px', textAlign: 'right', color: 'var(--text-main)' }}>
+                    {Math.round(clampZoomSmoothing(settings.viewportZoomSmoothing) * 100)}%
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-label">Zoom anchor</div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', marginTop: '2px' }}>
+                  Anchor wheel zooming to the pointer cursor or the viewport center.
+                </div>
+              </div>
+              <Dropdown
+                width={150}
+                value={normalizeViewportZoomAnchor(settings.viewportZoomAnchor)}
+                onChange={(val) => updateSetting('viewportZoomAnchor', normalizeViewportZoomAnchor(val))}
+                items={VIEWPORT_ZOOM_ANCHORS.map((a) => ({
+                  id: a.id,
+                  label: a.label
+                }))}
+              />
+            </div>
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-label">Zoom pixel handling</div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', marginTop: '2px' }}>
+                  Resampling algorithm used when zooming: Auto, Nearest Neighbor, Bilinear, Bicubic, or Area Averaging.
+                </div>
+              </div>
+              <Dropdown
+                width={160}
+                value={normalizeViewportPixelHandling(settings.viewportZoomPixelHandling)}
+                onChange={(val) => updateSetting('viewportZoomPixelHandling', normalizeViewportPixelHandling(val))}
+                items={VIEWPORT_PIXEL_HANDLINGS.map((p) => ({
+                  id: p.id,
+                  label: p.label
+                }))}
               />
             </div>
           </div>
@@ -1329,6 +1472,48 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                 { id: 'debounce', label: 'Debounce' }
               ],
               (val) => updateSetting('defaultUpdateMode', val as 'live' | 'debounce')
+            )}
+            {renderSelectRow(
+              'viewportZoomMode',
+              'Viewport zoom',
+              normalizeViewportZoomMode(settings.viewportZoomMode),
+              VIEWPORT_ZOOM_MODES.map((m) => ({ id: m.id, label: m.label })),
+              (val) => updateSetting('viewportZoomMode', normalizeViewportZoomMode(val))
+            )}
+            {renderSlider(
+              'Zoom Speed',
+              `${Math.round(clampZoomSpeed(settings.viewportZoomSpeed) * 100)}%`,
+              0.5,
+              2.0,
+              0.05,
+              clampZoomSpeed(settings.viewportZoomSpeed),
+              ((clampZoomSpeed(settings.viewportZoomSpeed) - 0.5) / 1.5) * 100,
+              (v) => updateSetting('viewportZoomSpeed', v)
+            )}
+            {normalizeViewportZoomMode(settings.viewportZoomMode) === 'smooth' &&
+              renderSlider(
+                'Zoom Glide',
+                `${Math.round(clampZoomSmoothing(settings.viewportZoomSmoothing) * 100)}%`,
+                0.3,
+                2.0,
+                0.05,
+                clampZoomSmoothing(settings.viewportZoomSmoothing),
+                ((clampZoomSmoothing(settings.viewportZoomSmoothing) - 0.3) / 1.7) * 100,
+                (v) => updateSetting('viewportZoomSmoothing', v)
+              )}
+            {renderSelectRow(
+              'viewportZoomAnchor',
+              'Zoom anchor',
+              normalizeViewportZoomAnchor(settings.viewportZoomAnchor),
+              VIEWPORT_ZOOM_ANCHORS.map((a) => ({ id: a.id, label: a.label })),
+              (val) => updateSetting('viewportZoomAnchor', normalizeViewportZoomAnchor(val))
+            )}
+            {renderSelectRow(
+              'viewportZoomPixelHandling',
+              'Pixel handling',
+              normalizeViewportPixelHandling(settings.viewportZoomPixelHandling),
+              VIEWPORT_PIXEL_HANDLINGS.map((p) => ({ id: p.id, label: p.label })),
+              (val) => updateSetting('viewportZoomPixelHandling', normalizeViewportPixelHandling(val))
             )}
             {renderReadonlyRow('Language', 'English')}
 

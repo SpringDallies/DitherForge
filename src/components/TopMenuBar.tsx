@@ -6,6 +6,7 @@ import { BatchProcessingModal } from './dialogs/BatchProcessingModal';
 import { SaveProjectModal } from './dialogs/SaveProjectModal';
 import { ColourForgeModal } from './dialogs/ColourForgeModal';
 import { UI_SKINS, getStoredSettings, saveStoredSettings, withUiSkinDefaults } from './dialogs/SettingsDialog';
+import { computeStepZoom, normalizeViewportZoomMode, requestViewportZoomTo } from '../utils/viewportZoom';
 import { Tooltip } from './common/Tooltip';
 // @ts-ignore
 import { copyCanvasToClipboard } from '../dither-engine/exporters.js';
@@ -176,12 +177,25 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({ onOpenSettings }) => {
   }, [fitToViewport]);
 
   const handleZoomIn = useCallback(() => {
-    setZoom(Math.min(3200, Math.round(zoom + 20)));
-  }, [zoom, setZoom]);
+    const s = getStoredSettings();
+    const mode = normalizeViewportZoomMode(s.viewportZoomMode);
+    requestViewportZoomTo(computeStepZoom(zoom, 1, mode, { speed: s.viewportZoomSpeed }));
+  }, [zoom]);
 
   const handleZoomOut = useCallback(() => {
-    setZoom(Math.max(10, Math.round(zoom - 20)));
-  }, [zoom, setZoom]);
+    const s = getStoredSettings();
+    const mode = normalizeViewportZoomMode(s.viewportZoomMode);
+    requestViewportZoomTo(computeStepZoom(zoom, -1, mode, { speed: s.viewportZoomSpeed }));
+  }, [zoom]);
+
+  const handleResetZoomOneToOne = useCallback(() => {
+    const mode = normalizeViewportZoomMode(getStoredSettings().viewportZoomMode);
+    if (mode === 'smooth') {
+      requestViewportZoomTo(100, 0, 0);
+    } else {
+      resetZoom();
+    }
+  }, [resetZoom]);
 
   useEffect(() => {
     if (!activeMenu) return;
@@ -219,20 +233,20 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({ onOpenSettings }) => {
       // Check Undo / Redo FIRST (supported globally across app unless typing in text inputs)
       if (e.ctrlKey || e.metaKey) {
         const k = e.key.toLowerCase();
-        if (k === 'z') {
+        if (k === 'z' || e.code === 'KeyZ') {
           if (isTextInput) return;
           e.preventDefault();
           if (e.shiftKey) {
-            redo();
+            useAppStore.getState().redo();
           } else {
-            undo();
+            useAppStore.getState().undo();
           }
           return;
         }
-        if (k === 'y') {
+        if (k === 'y' || e.code === 'KeyY') {
           if (isTextInput) return;
           e.preventDefault();
-          redo();
+          useAppStore.getState().redo();
           return;
         }
       }
@@ -250,8 +264,8 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({ onOpenSettings }) => {
         if (e.key === '-') { e.preventDefault(); handleZoomOut(); return; }
       }
       if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (e.key === '0') { e.preventDefault(); handleFit(); return; }
-        if (e.key === '1') { e.preventDefault(); resetZoom(); return; }
+        if (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0') { e.preventDefault(); handleFit(); return; }
+        if (e.key === '1' || e.code === 'Digit1' || e.code === 'Numpad1') { e.preventDefault(); handleResetZoomOneToOne(); return; }
         if (e.key === '\\') { e.preventDefault(); toggleBeforeAfter(); return; }
         if (e.key === '=' || e.key === '+') { e.preventDefault(); handleZoomIn(); return; }
         if (e.key === '-' || e.key === '_') { e.preventDefault(); handleZoomOut(); return; }
@@ -259,7 +273,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({ onOpenSettings }) => {
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [activeMenu, handleOpenFileDialog, handleCopyClipboard, handleZoomIn, handleZoomOut, handleFit, resetZoom, toggleBeforeAfter, undo, redo]);
+  }, [activeMenu, handleOpenFileDialog, handleCopyClipboard, handleZoomIn, handleZoomOut, handleFit, handleResetZoomOneToOne, toggleBeforeAfter, undo, redo]);
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -435,7 +449,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({ onOpenSettings }) => {
                 <button className="dropdown-menu-item" onClick={() => { handleFit(); setActiveMenu(null); }}>
                   <Maximize2 size={13} /><span>Fit to Viewport</span><span className="menu-shortcut">0</span>
                 </button>
-                <button className="dropdown-menu-item" onClick={() => { resetZoom(); setActiveMenu(null); }}>
+                <button className="dropdown-menu-item" onClick={() => { handleResetZoomOneToOne(); setActiveMenu(null); }}>
                   <span>Actual Size</span><span className="menu-shortcut">1</span>
                 </button>
                 <div className="dropdown-divider" />

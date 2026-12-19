@@ -47,7 +47,8 @@ export const SmoothSlider = React.forwardRef<HTMLInputElement, SmoothSliderProps
     const thumbRef = useRef<HTMLDivElement | null>(null);
 
     const numMin = Number(min) || 0;
-    const numMax = Number(max) !== undefined && !Number.isNaN(Number(max)) ? Number(max) : 100;
+    const rawMax = Number(max);
+    const numMax = !Number.isNaN(rawMax) ? rawMax : 100;
     const span = numMax - numMin || 1;
     const rawVal = value !== undefined ? Number(value) : Number(defaultValue ?? numMin);
     const targetPct = Math.max(0, Math.min(100, ((rawVal - numMin) / span) * 100));
@@ -65,6 +66,7 @@ export const SmoothSlider = React.forwardRef<HTMLInputElement, SmoothSliderProps
     const dragSpeedPctPerMsRef = useRef(0);
 
     const rafRef = useRef<number | null>(null);
+    const pendingEmitTimerRef = useRef<number | null>(null);
 
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
@@ -114,10 +116,18 @@ export const SmoothSlider = React.forwardRef<HTMLInputElement, SmoothSliderProps
           currentTarget: input,
         } as React.ChangeEvent<HTMLInputElement>;
         if (force) {
+          if (pendingEmitTimerRef.current !== null) {
+            window.clearTimeout(pendingEmitTimerRef.current);
+            pendingEmitTimerRef.current = null;
+          }
           onChangeRef.current?.(syntheticEvent);
         } else {
+          if (pendingEmitTimerRef.current !== null) {
+            window.clearTimeout(pendingEmitTimerRef.current);
+          }
           // Defer store/React update to a macrotask so the current rAF paint finishes first
-          window.setTimeout(() => {
+          pendingEmitTimerRef.current = window.setTimeout(() => {
+            pendingEmitTimerRef.current = null;
             onChangeRef.current?.(syntheticEvent);
           }, 0);
         }
@@ -198,6 +208,10 @@ export const SmoothSlider = React.forwardRef<HTMLInputElement, SmoothSliderProps
       applyVisuals(targetPct);
       return () => {
         cancelAnim();
+        if (pendingEmitTimerRef.current !== null) {
+          window.clearTimeout(pendingEmitTimerRef.current);
+          pendingEmitTimerRef.current = null;
+        }
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);

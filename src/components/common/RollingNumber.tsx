@@ -29,6 +29,7 @@ export const RollingNumber: React.FC<RollingNumberProps> = ({
 
   const fullStr = `${prefix}${formatted}${suffix}`;
   const chars = fullStr.split('');
+  const dotIdx = fullStr.indexOf('.');
 
   return (
     <span className={`rolling-number ${className}`} aria-label={fullStr}>
@@ -36,7 +37,6 @@ export const RollingNumber: React.FC<RollingNumberProps> = ({
         const isDigit = ch >= '0' && ch <= '9';
         // Key numeric positions from the right (ones, tens, etc.) if no decimal,
         // or relative to the decimal point so unchanged places never shift keys.
-        const dotIdx = fullStr.indexOf('.');
         const placeKey =
           dotIdx >= 0
             ? `p-${idx - dotIdx}`

@@ -174,6 +174,10 @@ export const Dropdown: React.FC<DropdownProps> = ({
     return () => {
       clearHoverTimer();
       if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+      if (didHoverPreviewRef.current && !committedSelectionRef.current) {
+        didHoverPreviewRef.current = false;
+        historyManager.setHoverPreviewing(false);
+      }
     };
   }, []);
 

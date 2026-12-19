@@ -5,8 +5,10 @@ export interface SectionMarker {
   id: string;
   label: string;
   scrollTarget: number;
-  /** Exact 0..100% position on the track aligned with the thumb center */
-  trackPct: number;
+  /** Exact 0..100% progress along the sidebar */
+  pct: number;
+  /** Nearest rung index on the vernier line wheel */
+  rungIndex: number;
 }
 
 export interface SidebarSectionScrollbarProps {
@@ -15,15 +17,25 @@ export interface SidebarSectionScrollbarProps {
   lenisRef?: React.RefObject<Lenis | null>;
 }
 
+const RUNG_COUNT = 27;
 const HOVER_REVEAL_DELAY_MS = 500;
-const HIDE_GRACE_MS = 400;
+const HOVER_HIDE_GRACE_MS = 500;
+const SCROLL_KEEP_ALIVE_MS = 1200;
 const RIGHT_EDGE_TRIGGER_PX = 28;
 const RIGHT_EDGE_KEEP_PX = 56;
-const SNAP_THRESHOLD_PX = 12;
+/** Subtle detent radius (px) so snapping assists gently without feeling sticky */
+const SNAP_THRESHOLD_PX = 5;
+
+const RUNG_INDICES = Array.from({ length: RUNG_COUNT }, (_, i) => i);
 
 function extractSectionLabel(header: HTMLElement): string {
-  const heading = header.querySelector('h2, h3, .section-title, span');
-  return (heading?.textContent || header.textContent || '').trim().replace(/\s+/g, ' ');
+  const titleEl = header.querySelector('.section-title-text');
+  const raw =
+    titleEl?.textContent ||
+    header.querySelector('h2, h3, span')?.textContent ||
+    header.textContent ||
+    '';
+  return raw.trim().replace(/\s+/g, ' ');
 }
 
 export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = ({
@@ -32,49 +44,214 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
   lenisRef,
 }) => {
   const railRef = useRef<HTMLDivElement | null>(null);
-  const trackRef = useRef<HTMLDivElement | null>(null);
-  const thumbRef = useRef<HTMLDivElement | null>(null);
+  const dialRef = useRef<HTMLDivElement | null>(null);
+  const labelRef = useRef<HTMLDivElement | null>(null);
+  const rungRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   const [visible, setVisible] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-  const [sections, setSections] = useState<SectionMarker[]>([]);
-  const [thumbRange, setThumbRange] = useState<{ top: number; height: number }>({ top: 0, height: 20 });
-  const [activeLabel, setActiveLabel] = useState<{ text: string; topPct: number } | null>(null);
-  const [snappedId, setSnappedId] = useState<string | null>(null);
+  const [isOverflowing, setIsOverflowing] = useState(false);
+  const [labelText, setLabelText] = useState('');
+  const [isSnapped, setIsSnapped] = useState(false);
 
   const visibleRef = useRef(false);
   const isDraggingRef = useRef(false);
+  const isHoveringRailRef = useRef(false);
   const hoverTimerRef = useRef<number | null>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const measureRafRef = useRef<number | null>(null);
+  const animRafRef = useRef<number | null>(null);
+  const lastFrameTimeRef = useRef<number>(0);
+
   const sectionsRef = useRef<SectionMarker[]>([]);
-  const thumbHeightPctRef = useRef(20);
+  const sectionRungSetRef = useRef<Set<number>>(new Set());
+
+  // Target vs smoothed animation states (zero React re-renders during motion)
+  const targetProgressRef = useRef(0);
+  const displayProgressRef = useRef(0);
+  const targetHoverPctRef = useRef<number | null>(null);
+  const hoverMixRef = useRef(0); // 0..1 smooth envelope so leaving relaxes gracefully
+  const displayHoverPctRef = useRef(50);
+  const targetLabelPctRef = useRef(0);
+  const displayLabelPctRef = useRef(0);
+  const snappedRungRef = useRef<number | null>(null);
+
+  const curWidthsRef = useRef<Float32Array>(new Float32Array(RUNG_COUNT).fill(5));
+  const curOpacitiesRef = useRef<Float32Array>(new Float32Array(RUNG_COUNT).fill(0.2));
 
   visibleRef.current = visible;
   isDraggingRef.current = isDragging;
-  sectionsRef.current = sections;
 
-  const updateThumbDOM = useCallback(() => {
-    const wrapper = scrollWrapperRef.current;
-    const thumb = thumbRef.current;
-    if (!wrapper || !thumb) return { top: 0, height: 100 };
-    const scrollH = wrapper.scrollHeight;
-    const clientH = wrapper.clientHeight;
-    if (scrollH <= clientH + 4) {
-      thumb.style.top = '0%';
-      thumb.style.height = '100%';
-      thumbHeightPctRef.current = 100;
-      return { top: 0, height: 100 };
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
     }
-    const heightPct = Math.max(10, Math.min(85, (clientH / scrollH) * 100));
-    const maxScroll = Math.max(1, scrollH - clientH);
-    const progress = Math.max(0, Math.min(1, wrapper.scrollTop / maxScroll));
-    const topPct = progress * (100 - heightPct);
-    thumbHeightPctRef.current = heightPct;
-    thumb.style.height = `${heightPct.toFixed(2)}%`;
-    thumb.style.top = `${topPct.toFixed(2)}%`;
-    setThumbRange({ top: topPct, height: heightPct });
-    return { top: topPct, height: heightPct };
-  }, [scrollWrapperRef]);
+  }, []);
+
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  const stopAnimLoop = useCallback(() => {
+    if (animRafRef.current !== null) {
+      window.cancelAnimationFrame(animRafRef.current);
+      animRafRef.current = null;
+    }
+    lastFrameTimeRef.current = 0;
+  }, []);
+
+  // Frame-rate-independent smooth DOM physics loop (stops itself automatically at rest)
+  const stepAnimation = useCallback((now: number) => {
+    const dt = lastFrameTimeRef.current
+      ? Math.min(0.05, Math.max(0.001, (now - lastFrameTimeRef.current) / 1000))
+      : 1 / 60;
+    lastFrameTimeRef.current = now;
+
+    // Smooth exponential approach (zero bounce/elasticity)
+    const kProgress = 1 - Math.exp(-dt * (isDraggingRef.current ? 15 : 18));
+    const kHoverMix = 1 - Math.exp(-dt * (targetHoverPctRef.current !== null ? 14 : 6.5));
+    const kHoverPct = 1 - Math.exp(-dt * 18);
+    const kRung = 1 - Math.exp(-dt * 13);
+    const kLabel = 1 - Math.exp(-dt * 15);
+
+    const prevProg = displayProgressRef.current;
+    displayProgressRef.current = prevProg + (targetProgressRef.current - prevProg) * kProgress;
+    let moving = Math.abs(targetProgressRef.current - displayProgressRef.current) > 0.0005;
+    if (!moving) displayProgressRef.current = targetProgressRef.current;
+
+    const targetMix = targetHoverPctRef.current !== null ? 1 : 0;
+    hoverMixRef.current += (targetMix - hoverMixRef.current) * kHoverMix;
+    if (Math.abs(targetMix - hoverMixRef.current) > 0.004) {
+      moving = true;
+    } else {
+      hoverMixRef.current = targetMix;
+    }
+
+    if (targetHoverPctRef.current !== null) {
+      const diff = targetHoverPctRef.current - displayHoverPctRef.current;
+      displayHoverPctRef.current += diff * kHoverPct;
+      if (Math.abs(diff) > 0.15) moving = true;
+      else displayHoverPctRef.current = targetHoverPctRef.current;
+    }
+
+    if (labelRef.current) {
+      const labelDiff = targetLabelPctRef.current - displayLabelPctRef.current;
+      displayLabelPctRef.current += labelDiff * kLabel;
+      if (Math.abs(labelDiff) > 0.08) moving = true;
+      else displayLabelPctRef.current = targetLabelPctRef.current;
+      const clampedLabel = Math.max(6, Math.min(94, displayLabelPctRef.current));
+      labelRef.current.style.top = `${clampedLabel.toFixed(2)}%`;
+    }
+
+    const needlePct = displayProgressRef.current * 100;
+    const hoverPct = displayHoverPctRef.current;
+    const hoverMix = hoverMixRef.current;
+    const dragging = isDraggingRef.current;
+    const snappedRung = snappedRungRef.current;
+    const secRungs = sectionRungSetRef.current;
+    const curW = curWidthsRef.current;
+    const curO = curOpacitiesRef.current;
+
+    for (let i = 0; i < RUNG_COUNT; i++) {
+      const el = rungRefs.current[i];
+      if (!el) continue;
+
+      const rungPct = (i / (RUNG_COUNT - 1)) * 100;
+      const dScroll = Math.abs(rungPct - needlePct);
+      const gScroll = Math.exp(-(dScroll * dScroll) / 88);
+
+      const dHover = Math.abs(rungPct - hoverPct);
+      const gHover = Math.exp(-(dHover * dHover) / 118) * hoverMix;
+
+      const isSectionRung = secRungs.has(i);
+      const isExactSnap = dragging && snappedRung === i;
+
+      let targetW = 5 + gScroll * 16 + gHover * 10 * (1 - 0.5 * gScroll);
+      if (dragging && isSectionRung && gScroll < 0.5) {
+        targetW = Math.max(targetW, 9);
+      }
+      if (isExactSnap) {
+        targetW = 24;
+      }
+
+      const targetO = isExactSnap
+        ? 1
+        : Math.min(
+            1,
+            (dragging && isSectionRung ? 0.52 : 0.2) + gScroll * 0.8 + gHover * 0.44,
+          );
+
+      const nextW = curW[i] + (targetW - curW[i]) * kRung;
+      const nextO = curO[i] + (targetO - curO[i]) * kRung;
+      if (Math.abs(targetW - nextW) > 0.06 || Math.abs(targetO - nextO) > 0.005) {
+        moving = true;
+      }
+      curW[i] = Math.abs(targetW - nextW) > 0.06 ? nextW : targetW;
+      curO[i] = Math.abs(targetO - nextO) > 0.005 ? nextO : targetO;
+
+      const isNeedlePeak = gScroll > 0.72 || isExactSnap;
+      const isMajorBand = gScroll > 0.35;
+
+      el.style.width = `${curW[i].toFixed(2)}px`;
+      el.style.opacity = curO[i].toFixed(3);
+      el.style.height = isExactSnap || gScroll > 0.82 ? '2px' : '1.5px';
+      el.classList.toggle('is-needle', isNeedlePeak);
+      el.classList.toggle('is-crest', isMajorBand && !isNeedlePeak);
+      el.classList.toggle('is-section', dragging && isSectionRung && !isNeedlePeak);
+      el.classList.toggle('is-snapped', isExactSnap);
+    }
+
+    if (moving) {
+      animRafRef.current = window.requestAnimationFrame(stepAnimation);
+    } else {
+      animRafRef.current = null;
+      lastFrameTimeRef.current = 0;
+    }
+  }, []);
+
+  const kickAnimLoop = useCallback(() => {
+    if (animRafRef.current !== null) return;
+    lastFrameTimeRef.current = 0;
+    animRafRef.current = window.requestAnimationFrame(stepAnimation);
+  }, [stepAnimation]);
+
+  const scheduleHide = useCallback(
+    (delayMs: number) => {
+      clearHideTimer();
+      hideTimerRef.current = window.setTimeout(() => {
+        hideTimerRef.current = null;
+        if (!isDraggingRef.current && !isHoveringRailRef.current) {
+          targetHoverPctRef.current = null;
+          snappedRungRef.current = null;
+          kickAnimLoop();
+          setVisible(false);
+          setLabelText('');
+          setIsSnapped(false);
+        }
+      }, delayMs);
+    },
+    [clearHideTimer, kickAnimLoop],
+  );
+
+  const syncProgressFromDOM = useCallback(() => {
+    const wrapper = scrollWrapperRef.current;
+    if (!wrapper) return;
+    const maxScroll = Math.max(1, wrapper.scrollHeight - wrapper.clientHeight);
+    targetProgressRef.current = Math.max(0, Math.min(1, wrapper.scrollTop / maxScroll));
+    if (visibleRef.current || isDraggingRef.current) {
+      kickAnimLoop();
+      // Keep the dial alive while actively scrolling if it was already revealed by hover (never reveal from hidden)
+      if (visibleRef.current && !isHoveringRailRef.current && !isDraggingRef.current) {
+        scheduleHide(SCROLL_KEEP_ALIVE_MS);
+      }
+    } else {
+      displayProgressRef.current = targetProgressRef.current;
+    }
+  }, [scrollWrapperRef, kickAnimLoop, scheduleHide]);
 
   const measureSections = useCallback(() => {
     const wrapper = scrollWrapperRef.current;
@@ -84,18 +261,28 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
     const scrollH = wrapper.scrollHeight;
     const clientH = wrapper.clientHeight;
     const maxScroll = Math.max(0, scrollH - clientH);
-    if (maxScroll <= 8) {
-      setSections([]);
-      updateThumbDOM();
+    const overflows = maxScroll > 8;
+    setIsOverflowing(overflows);
+
+    if (!overflows) {
+      sectionsRef.current = [];
+      sectionRungSetRef.current = new Set();
+      targetProgressRef.current = 0;
+      displayProgressRef.current = 0;
       return;
     }
 
-    const { height: heightPct } = updateThumbDOM();
-    const travelPct = Math.max(1, 100 - heightPct);
+    const p = Math.max(0, Math.min(1, wrapper.scrollTop / Math.max(1, maxScroll)));
+    targetProgressRef.current = p;
+    if (!visibleRef.current && !isDraggingRef.current) {
+      displayProgressRef.current = p;
+    }
+
     const wrapperRect = wrapper.getBoundingClientRect();
     const curScroll = wrapper.scrollTop;
     const headers = Array.from(content.querySelectorAll<HTMLElement>('.section-header'));
     const next: SectionMarker[] = [];
+    const rungSet = new Set<number>();
 
     headers.forEach((el, idx) => {
       if (el.offsetParent === null) return;
@@ -104,105 +291,135 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
       const rect = el.getBoundingClientRect();
       const rawTop = Math.max(0, rect.top - wrapperRect.top + curScroll - 10);
       const scrollTarget = Math.min(maxScroll, rawTop);
-      const targetProgress = scrollTarget / maxScroll;
-      // Align marker with the exact center of the thumb when scrolled to scrollTarget
-      const trackPct = targetProgress * travelPct + heightPct / 2;
+      const pct = (scrollTarget / Math.max(1, maxScroll)) * 100;
+      const rungIndex = Math.max(
+        0,
+        Math.min(RUNG_COUNT - 1, Math.round((pct / 100) * (RUNG_COUNT - 1))),
+      );
+      rungSet.add(rungIndex);
       next.push({
         id: `sec-${idx}`,
         label,
         scrollTarget,
-        trackPct,
+        pct: (rungIndex / (RUNG_COUNT - 1)) * 100,
+        rungIndex,
       });
     });
 
-    setSections(next);
-  }, [scrollWrapperRef, scrollContentRef, updateThumbDOM]);
+    sectionsRef.current = next;
+    sectionRungSetRef.current = rungSet;
+    if (visibleRef.current || isDraggingRef.current) {
+      kickAnimLoop();
+    }
+  }, [scrollWrapperRef, scrollContentRef, kickAnimLoop]);
 
+  const scheduleMeasure = useCallback(() => {
+    if (measureRafRef.current !== null) return;
+    measureRafRef.current = window.requestAnimationFrame(() => {
+      measureRafRef.current = null;
+      measureSections();
+    });
+  }, [measureSections]);
+
+  // Keep needle synced when scrolling (but NEVER reveal the wheel on scroll)
   useEffect(() => {
     const wrapper = scrollWrapperRef.current;
     const content = scrollContentRef.current;
     if (!wrapper || !content) return;
 
     measureSections();
-    const onScroll = () => updateThumbDOM();
-    wrapper.addEventListener('scroll', onScroll, { passive: true });
 
-    const ro = new ResizeObserver(() => measureSections());
+    const onScroll = () => syncProgressFromDOM();
+    const onWrapperWheel = () => {
+      // Keep the dial visible while scrolling if hover already opened it (even at top/bottom edge)
+      if (visibleRef.current && !isHoveringRailRef.current && !isDraggingRef.current) {
+        scheduleHide(SCROLL_KEEP_ALIVE_MS);
+      }
+    };
+    wrapper.addEventListener('scroll', onScroll, { passive: true });
+    wrapper.addEventListener('wheel', onWrapperWheel, { passive: true });
+
+    const ro = new ResizeObserver(() => scheduleMeasure());
     ro.observe(wrapper);
     ro.observe(content);
 
-    const mo = new MutationObserver(() => measureSections());
-    mo.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
+    const mo = new MutationObserver(() => scheduleMeasure());
+    mo.observe(content, { childList: true, subtree: true });
 
     return () => {
       wrapper.removeEventListener('scroll', onScroll);
+      wrapper.removeEventListener('wheel', onWrapperWheel);
       ro.disconnect();
       mo.disconnect();
+      stopAnimLoop();
+      if (measureRafRef.current !== null) {
+        window.cancelAnimationFrame(measureRafRef.current);
+        measureRafRef.current = null;
+      }
     };
-  }, [scrollWrapperRef, scrollContentRef, measureSections, updateThumbDOM]);
+  }, [scrollWrapperRef, scrollContentRef, measureSections, scheduleMeasure, syncProgressFromDOM, scheduleHide, stopAnimLoop]);
 
-  // 0.5s right-edge hover reveal
   useEffect(() => {
-    const clearHover = () => {
-      if (hoverTimerRef.current !== null) {
-        window.clearTimeout(hoverTimerRef.current);
-        hoverTimerRef.current = null;
-      }
-    };
-    const clearHide = () => {
-      if (hideTimerRef.current !== null) {
-        window.clearTimeout(hideTimerRef.current);
-        hideTimerRef.current = null;
-      }
-    };
+    if (visible || isDragging) {
+      kickAnimLoop();
+    }
+  }, [visible, isDragging, kickAnimLoop]);
 
+  // Reveal ONLY after 0.5s hover near the right edge of the sidebar
+  useEffect(() => {
     const onMove = (e: PointerEvent) => {
-      const dist = window.innerWidth - e.clientX;
-      const railRect = railRef.current?.getBoundingClientRect();
+      const rail = railRef.current;
+      const host = rail?.parentElement;
+      if (!host) return;
+
+      const hostRect = host.getBoundingClientRect();
+      const insideVertical = e.clientY >= hostRect.top && e.clientY <= hostRect.bottom;
+      const distFromRight = hostRect.right - e.clientX;
+      const nearRightEdge =
+        insideVertical && distFromRight >= -6 && distFromRight <= RIGHT_EDGE_TRIGGER_PX;
+      const keepZone =
+        insideVertical && distFromRight >= -10 && distFromRight <= RIGHT_EDGE_KEEP_PX;
+
+      const railRect = rail.getBoundingClientRect();
       const overRail =
-        railRect &&
-        e.clientX >= railRect.left - 12 &&
-        e.clientX <= railRect.right + 12 &&
+        visibleRef.current &&
+        e.clientX >= railRect.left - 8 &&
+        e.clientX <= railRect.right + 8 &&
         e.clientY >= railRect.top - 8 &&
         e.clientY <= railRect.bottom + 8;
 
-      if (isDraggingRef.current || overRail || dist <= RIGHT_EDGE_TRIGGER_PX) {
-        clearHide();
+      isHoveringRailRef.current = Boolean(overRail);
+
+      if (isDraggingRef.current || overRail || nearRightEdge) {
+        clearHideTimer();
         if (!visibleRef.current && hoverTimerRef.current === null) {
           hoverTimerRef.current = window.setTimeout(() => {
             hoverTimerRef.current = null;
-            measureSections();
+            scheduleMeasure();
             setVisible(true);
           }, HOVER_REVEAL_DELAY_MS);
         }
-      } else if (visibleRef.current && dist <= RIGHT_EDGE_KEEP_PX) {
-        clearHide();
+      } else if (visibleRef.current && keepZone) {
+        clearHideTimer();
       } else {
-        clearHover();
+        clearHoverTimer();
+        if (targetHoverPctRef.current !== null && !isDraggingRef.current) {
+          targetHoverPctRef.current = null;
+          kickAnimLoop();
+        }
         if (visibleRef.current && hideTimerRef.current === null) {
-          hideTimerRef.current = window.setTimeout(() => {
-            hideTimerRef.current = null;
-            if (!isDraggingRef.current) {
-              setVisible(false);
-              setActiveLabel(null);
-              setSnappedId(null);
-            }
-          }, HIDE_GRACE_MS);
+          scheduleHide(HOVER_HIDE_GRACE_MS);
         }
       }
     };
 
     const onLeave = () => {
-      clearHover();
+      isHoveringRailRef.current = false;
+      targetHoverPctRef.current = null;
+      kickAnimLoop();
+      clearHoverTimer();
       if (visibleRef.current && !isDraggingRef.current && hideTimerRef.current === null) {
-        hideTimerRef.current = window.setTimeout(() => {
-          hideTimerRef.current = null;
-          if (!isDraggingRef.current) {
-            setVisible(false);
-            setActiveLabel(null);
-            setSnappedId(null);
-          }
-        }, HIDE_GRACE_MS);
+        scheduleHide(HOVER_HIDE_GRACE_MS);
       }
     };
 
@@ -211,45 +428,96 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
     return () => {
       window.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerleave', onLeave);
-      clearHover();
-      clearHide();
+      clearHoverTimer();
+      clearHideTimer();
     };
-  }, [measureSections]);
+  }, [clearHoverTimer, clearHideTimer, scheduleHide, scheduleMeasure, kickAnimLoop]);
 
   const scrollTo = useCallback(
-    (top: number, smooth: boolean) => {
+    (top: number, lerpAmount?: number) => {
       const wrapper = scrollWrapperRef.current;
       if (!wrapper) return;
-      if (lenisRef?.current) {
-        lenisRef.current.scrollTo(top, smooth ? { duration: 0.3 } : { immediate: true });
-      } else if (smooth) {
-        wrapper.scrollTo({ top, behavior: 'smooth' });
+      const maxScroll = Math.max(0, wrapper.scrollHeight - wrapper.clientHeight);
+      const clamped = Math.max(0, Math.min(maxScroll, top));
+      const lenis = lenisRef?.current;
+      if (lenis) {
+        // programmatic: false ensures Lenis preserves targetScroll across updates (never truncates momentum)
+        lenis.scrollTo(clamped, {
+          programmatic: false,
+          lerp: lerpAmount ?? lenis.options.lerp ?? 0.12,
+        });
       } else {
-        wrapper.scrollTop = top;
+        wrapper.scrollTo({ top: clamped, behavior: 'smooth' });
       }
     },
     [scrollWrapperRef, lenisRef],
   );
 
-  const handleTrackPointer = useCallback(
-    (clientY: number, smooth: boolean) => {
-      const track = trackRef.current;
+  // Mouse wheel directly over the line wheel forwards seamlessly into Lenis/sidebar (identical speed & momentum)
+  useEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const onWheel = (e: WheelEvent) => {
       const wrapper = scrollWrapperRef.current;
-      if (!track || !wrapper) return;
-      const rect = track.getBoundingClientRect();
+      if (!wrapper) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (lenisRef?.current) {
+        const forwarded = new WheelEvent('wheel', {
+          deltaX: e.deltaX,
+          deltaY: e.deltaY,
+          deltaZ: e.deltaZ,
+          deltaMode: e.deltaMode,
+          ctrlKey: e.ctrlKey,
+          shiftKey: e.shiftKey,
+          altKey: e.altKey,
+          metaKey: e.metaKey,
+          bubbles: true,
+          cancelable: true,
+        });
+        wrapper.dispatchEvent(forwarded);
+        return;
+      }
+
+      const maxScroll = Math.max(0, wrapper.scrollHeight - wrapper.clientHeight);
+      if (maxScroll <= 0) return;
+      const rawDelta =
+        e.deltaMode === 1
+          ? e.deltaY * 32
+          : e.deltaMode === 2
+            ? e.deltaY * wrapper.clientHeight
+            : e.deltaY;
+      const nextTarget = Math.max(0, Math.min(maxScroll, wrapper.scrollTop + rawDelta));
+      wrapper.scrollTop = nextTarget;
+      targetProgressRef.current = nextTarget / maxScroll;
+      kickAnimLoop();
+    };
+    rail.addEventListener('wheel', onWheel, { passive: false });
+    return () => rail.removeEventListener('wheel', onWheel);
+  }, [scrollWrapperRef, lenisRef, isOverflowing, kickAnimLoop]);
+
+  const applyDialAtY = useCallback(
+    (clientY: number) => {
+      const dial = dialRef.current;
+      const wrapper = scrollWrapperRef.current;
+      if (!dial || !wrapper) return;
+      const rect = dial.getBoundingClientRect();
       if (rect.height <= 0) return;
       const maxScroll = Math.max(0, wrapper.scrollHeight - wrapper.clientHeight);
       if (maxScroll <= 0) return;
 
       const pointerPct = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100));
-      const halfThumb = thumbHeightPctRef.current / 2;
-      const travel = Math.max(1, 100 - thumbHeightPctRef.current);
-      const rawProgress = Math.max(0, Math.min(1, (pointerPct - halfThumb) / travel));
+      if (targetHoverPctRef.current === null) {
+        displayHoverPctRef.current = pointerPct;
+      }
+      targetHoverPctRef.current = pointerPct;
 
+      // Subtle magnetic detent (5px radius) with smooth animated settle — never harsh or sticky
       let snapped: SectionMarker | null = null;
       let bestDist = Infinity;
       for (const sec of sectionsRef.current) {
-        const secY = rect.top + (sec.trackPct / 100) * rect.height;
+        const secY = rect.top + (sec.pct / 100) * rect.height;
         const dist = Math.abs(clientY - secY);
         if (dist <= SNAP_THRESHOLD_PX && dist < bestDist) {
           bestDist = dist;
@@ -258,29 +526,42 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
       }
 
       if (snapped) {
-        setSnappedId(snapped.id);
-        setActiveLabel({ text: snapped.label, topPct: snapped.trackPct });
-        scrollTo(snapped.scrollTarget, smooth);
+        snappedRungRef.current = snapped.rungIndex;
+        targetProgressRef.current = snapped.scrollTarget / maxScroll;
+        targetLabelPctRef.current = snapped.pct;
+        setIsSnapped(true);
+        setLabelText(snapped.label);
+        scrollTo(snapped.scrollTarget, 0.16);
       } else {
-        setSnappedId(null);
+        snappedRungRef.current = null;
+        targetProgressRef.current = pointerPct / 100;
+        targetLabelPctRef.current = pointerPct;
+        setIsSnapped(false);
         let currentSec: SectionMarker | null = sectionsRef.current[0] ?? null;
         for (const sec of sectionsRef.current) {
-          if (pointerPct + 2 >= sec.trackPct) currentSec = sec;
+          if (pointerPct + 1 >= sec.pct) currentSec = sec;
         }
-        setActiveLabel(currentSec ? { text: currentSec.label, topPct: pointerPct } : null);
-        scrollTo(rawProgress * maxScroll, smooth);
+        setLabelText(currentSec?.label || '');
+        scrollTo(targetProgressRef.current * maxScroll, 0.24);
       }
+      kickAnimLoop();
     },
-    [scrollWrapperRef, scrollTo],
+    [scrollWrapperRef, scrollTo, kickAnimLoop],
   );
 
   useEffect(() => {
     if (!isDragging) return;
-    const onMove = (e: PointerEvent) => handleTrackPointer(e.clientY, false);
+    const onMove = (e: PointerEvent) => applyDialAtY(e.clientY);
     const onUp = () => {
+      snappedRungRef.current = null;
       setIsDragging(false);
-      setSnappedId(null);
-      setActiveLabel(null);
+      setIsSnapped(false);
+      setLabelText('');
+      if (!isHoveringRailRef.current) {
+        targetHoverPctRef.current = null;
+        scheduleHide(HOVER_HIDE_GRACE_MS);
+      }
+      kickAnimLoop();
     };
     window.addEventListener('pointermove', onMove, { passive: true });
     window.addEventListener('pointerup', onUp, { passive: true });
@@ -290,75 +571,85 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [isDragging, handleTrackPointer]);
+  }, [isDragging, applyDialAtY, scheduleHide, kickAnimLoop]);
 
-  if (sections.length === 0) return null;
+  if (!isOverflowing) return null;
+
+  const activeRungIdx = Math.round(displayProgressRef.current * (RUNG_COUNT - 1));
 
   return (
     <div
       ref={railRef}
-      className={`sidebar-section-scrollbar${visible ? ' is-visible' : ''}${isDragging ? ' is-dragging' : ''}`}
-      aria-label="Sidebar scrollbar"
+      className={`sidebar-vernier${visible ? ' is-visible' : ''}${isDragging ? ' is-dragging' : ''}`}
+      aria-label="Sidebar section dial"
+      onPointerEnter={() => {
+        isHoveringRailRef.current = true;
+        clearHideTimer();
+      }}
+      onPointerMove={(e) => {
+        if (isDraggingRef.current || !dialRef.current) return;
+        const rect = dialRef.current.getBoundingClientRect();
+        if (rect.height <= 0) return;
+        const pct = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+        if (targetHoverPctRef.current === null) {
+          displayHoverPctRef.current = pct;
+        }
+        targetHoverPctRef.current = pct;
+        kickAnimLoop();
+      }}
       onPointerLeave={() => {
+        isHoveringRailRef.current = false;
         if (!isDraggingRef.current) {
-          setActiveLabel(null);
-          setSnappedId(null);
+          targetHoverPctRef.current = null;
+          kickAnimLoop();
+          if (hideTimerRef.current === null) {
+            scheduleHide(HOVER_HIDE_GRACE_MS);
+          }
         }
       }}
     >
-      {activeLabel && (
-        <div
-          className={`sidebar-section-tooltip${snappedId ? ' is-snapped' : ''}`}
-          style={{ top: `${activeLabel.topPct.toFixed(2)}%` }}
-        >
-          {activeLabel.text}
-        </div>
-      )}
+      <div
+        ref={labelRef}
+        className={`sidebar-vernier-label${isDragging && labelText ? ' is-visible' : ''}${isSnapped ? ' is-snapped' : ''}`}
+      >
+        {labelText}
+      </div>
 
       <div
-        ref={trackRef}
-        className="sidebar-section-track"
-        onPointerMove={(e) => {
-          if (isDraggingRef.current || !trackRef.current) return;
-          const rect = trackRef.current.getBoundingClientRect();
-          let nearest: SectionMarker | null = null;
-          let bestDist = Infinity;
-          for (const sec of sectionsRef.current) {
-            const d = Math.abs(e.clientY - (rect.top + (sec.trackPct / 100) * rect.height));
-            if (d <= SNAP_THRESHOLD_PX && d < bestDist) {
-              bestDist = d;
-              nearest = sec;
-            }
-          }
-          if (nearest) {
-            setSnappedId(nearest.id);
-            setActiveLabel({ text: nearest.label, topPct: nearest.trackPct });
-          } else {
-            setSnappedId(null);
-            setActiveLabel(null);
-          }
-        }}
+        ref={dialRef}
+        className="sidebar-vernier-dial"
         onPointerDown={(e) => {
           e.preventDefault();
+          e.stopPropagation();
+          clearHideTimer();
+          measureSections();
+          displayLabelPctRef.current = targetProgressRef.current * 100;
           try {
             e.currentTarget.setPointerCapture(e.pointerId);
           } catch {
             // Ignore
           }
+          setVisible(true);
           setIsDragging(true);
-          handleTrackPointer(e.clientY, true);
+          applyDialAtY(e.clientY);
         }}
       >
-        <div ref={thumbRef} className="sidebar-section-thumb" />
-        {sections.map((sec) => {
-          const isCovered =
-            sec.trackPct >= thumbRange.top - 0.5 &&
-            sec.trackPct <= thumbRange.top + thumbRange.height + 0.5;
+        {RUNG_INDICES.map((idx) => {
+          const dist = Math.abs(idx - activeRungIdx);
+          const staggerMs = Math.min(90, dist * 5);
           return (
             <div
-              key={sec.id}
-              className={`sidebar-section-tick${isCovered ? ' is-covered' : ''}`}
-              style={{ top: `${sec.trackPct.toFixed(2)}%` }}
+              key={idx}
+              ref={(el) => {
+                rungRefs.current[idx] = el;
+              }}
+              className="sidebar-vernier-rung"
+              style={
+                {
+                  top: `${((idx / (RUNG_COUNT - 1)) * 100).toFixed(3)}%`,
+                  '--rung-delay': `${staggerMs}ms`,
+                } as React.CSSProperties
+              }
             />
           );
         })}

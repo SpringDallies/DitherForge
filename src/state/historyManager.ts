@@ -542,6 +542,7 @@ export class HistoryManager {
     this.redoStack = [];
     this.dragStartSnapshot = null;
     this.wasDraggingSlider = false;
+    this.isHoverPreviewing = false;
     if (this.store) {
       this.currentSnapshot = captureSnapshot(this.store.getState());
     }

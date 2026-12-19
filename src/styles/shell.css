@@ -3057,7 +3057,7 @@ button .btn-icon:hover,
 .switch-btn.active,
 .strip-viewport-btn.active {
   background-color: var(--bg-raised);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
+  box-shadow: none;
   color: var(--text-main);
   font-weight: 600;
 }
@@ -7498,106 +7498,124 @@ canvas#hqPresentationCanvas {
   }
 }
 
-/* Minimal Right-Edge Section Scrollbar (0.5s hover reveal + magnetic section snapping) */
-.sidebar-section-scrollbar {
+/* Right-Edge Vernier Line Scroll Wheel (0.5s hover reveal ONLY — never on scroll) */
+.sidebar-vernier {
   position: absolute;
   top: 50%;
-  right: 5px;
-  height: min(260px, 44%);
-  width: 14px;
+  right: 4px;
+  height: min(216px, calc(100% - 108px));
+  width: 28px;
   z-index: 45;
   display: flex;
   align-items: stretch;
   justify-content: flex-end;
   opacity: 0;
-  transform: translate(6px, -50%);
+  transform: translateY(-50%);
   pointer-events: none;
-  transition:
-    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.sidebar-section-scrollbar.is-visible {
+.sidebar-vernier.is-visible {
   opacity: 1;
-  transform: translate(0, -50%);
   pointer-events: auto;
 }
 
-.sidebar-section-tooltip {
+.sidebar-vernier-dial {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.sidebar-vernier-rung {
   position: absolute;
-  right: 16px;
-  transform: translateY(-50%);
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: var(--bg-panel, var(--bg-secondary, #1c1c1f));
+  right: 3px;
+  width: 5px;
+  height: 1.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  opacity: 0.2;
+  transform-origin: right center;
+  transform: translateY(-50%) scaleX(0);
+  pointer-events: none;
+  will-change: transform, width, opacity;
+  transition-property: transform, background-color;
+  transition-duration: 240ms, 90ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1), ease;
+  transition-delay: 0ms, 0ms;
+}
+
+.sidebar-vernier.is-visible .sidebar-vernier-rung {
+  transform: translateY(-50%) scaleX(1);
+  transition-delay: var(--rung-delay, 0ms), 0ms;
+}
+
+.sidebar-vernier-rung.is-section {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.sidebar-vernier-rung.is-crest {
+  background: color-mix(in srgb, var(--accent-primary) 55%, #ffffff);
+}
+
+.sidebar-vernier-rung.is-needle {
+  background: var(--accent-primary);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent-primary) 45%, transparent);
+}
+
+.sidebar-vernier-rung.is-snapped {
+  background: var(--accent-primary);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent-primary) 65%, transparent);
+}
+
+.sidebar-vernier-label {
+  position: absolute;
+  right: 32px;
+  top: 50%;
+  transform: translate(5px, -50%);
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: var(--bg-panel, #18181b);
   border: 1px solid var(--border-color, rgba(255, 255, 255, 0.14));
   color: var(--text-main, #ffffff);
   font-family: var(--font-sans);
-  font-size: 0.68rem;
+  font-size: 0.7rem;
   font-weight: 500;
+  letter-spacing: 0.01em;
   white-space: nowrap;
   pointer-events: none;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
-  transition: top 80ms ease-out, border-color 120ms ease;
+  opacity: 0;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+  transition:
+    opacity 110ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 110ms ease;
 }
 
-.sidebar-section-tooltip.is-snapped {
+.sidebar-vernier-label.is-visible {
+  opacity: 1;
+  transform: translate(0, -50%);
+}
+
+.sidebar-vernier-label.is-snapped {
   border-color: var(--accent-primary);
 }
 
-.sidebar-section-track {
-  position: relative;
-  width: 5px;
-  height: 100%;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.09);
-  cursor: pointer;
-  touch-action: none;
-  transition: width 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease;
+:root[data-animations="false"] .sidebar-vernier-rung,
+:root[data-animations="false"] .sidebar-vernier-label,
+:root[data-animations="false"] .sidebar-vernier {
+  transition: none !important;
+  transition-delay: 0ms !important;
 }
 
-.sidebar-section-scrollbar:hover .sidebar-section-track,
-.sidebar-section-scrollbar.is-dragging .sidebar-section-track {
-  width: 7px;
-  background: rgba(255, 255, 255, 0.15);
-}
-
-.sidebar-section-thumb {
-  position: absolute;
-  left: 0;
-  right: 0;
-  border-radius: 999px;
-  background: var(--accent-primary);
-  opacity: 0.8;
-  pointer-events: none;
-  transition: opacity 140ms ease, background-color 140ms ease;
-}
-
-.sidebar-section-scrollbar:hover .sidebar-section-thumb,
-.sidebar-section-scrollbar.is-dragging .sidebar-section-thumb {
-  opacity: 1;
-  background: var(--accent-hover, var(--accent-primary));
-}
-
-.sidebar-section-tick {
-  position: absolute;
-  left: 1px;
-  right: 1px;
-  height: 2px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.38);
-  opacity: 0;
-  transform: translateY(-50%);
-  pointer-events: none;
-  transition: opacity 120ms ease;
-}
-
-.sidebar-section-scrollbar.is-dragging .sidebar-section-tick {
-  opacity: 1;
-}
-
-.sidebar-section-scrollbar.is-dragging .sidebar-section-tick.is-covered {
-  opacity: 0;
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-vernier-rung,
+  .sidebar-vernier-label,
+  .sidebar-vernier {
+    transition: none !important;
+    transition-delay: 0ms !important;
+  }
 }
 
 .smooth-slider-wrap {

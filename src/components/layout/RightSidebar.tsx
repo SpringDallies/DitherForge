@@ -1162,13 +1162,22 @@ export const RightSidebar: React.FC = () => {
       algoHoverCommittedRef.current = false;
       setIsAlgoListboxClosing(false);
     }
-  }, [activeDropdownId, restoreAlgoHoverPreview]);
+  }, [activeDropdownId, clearAlgoHoverTimer, restoreAlgoHoverPreview]);
 
   useEffect(() => {
     return () => {
+      clearAlgoHoverTimer();
       if (algoCloseTimerRef.current) clearTimeout(algoCloseTimerRef.current);
+      if (
+        (didAlgoHoverRef.current && !algoHoverCommittedRef.current) ||
+        (didCategoryHoverRef.current && !categoryHoverCommittedRef.current)
+      ) {
+        didAlgoHoverRef.current = false;
+        didCategoryHoverRef.current = false;
+        historyManager.setHoverPreviewing(false);
+      }
     };
-  }, []);
+  }, [clearAlgoHoverTimer]);
 
   const [focusedAlgoIndex, setFocusedAlgoIndex] = useState(0);
   const listboxRef = useRef<HTMLDivElement>(null);

@@ -94,7 +94,7 @@ export const DEFAULT_SETTINGS: DitherForgeSettings = {
   sliderHolder: true,
   scrollTightness: 0.25,
   scrollDuration: 1.2,
-  glassBlur: true,
+  glassBlur: false,
   glassBlurRadius: 16,
   glassOpacity: 0.82,
   topbarGlass: true,
@@ -139,7 +139,7 @@ function isLinuxTauriRuntime(): boolean {
 
 export function applyPerformanceSettings(settings: DitherForgeSettings): void {
   if (typeof document === 'undefined') return;
-  const isGlass = !isLinuxTauriRuntime() && settings.glassBlur !== false;
+  const isGlass = !isLinuxTauriRuntime() && settings.glassBlur === true;
   const isTopbarGlass = isGlass && settings.topbarGlass !== false;
   document.documentElement.setAttribute('data-glass-blur', isGlass ? 'true' : 'false');
   document.documentElement.setAttribute('data-topbar-glass', isTopbarGlass ? 'true' : 'false');
@@ -420,7 +420,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
               </div>
               <Dropdown
                 width={130}
-                value={settings.glassBlur !== false ? 'enabled' : 'disabled'}
+                value={settings.glassBlur === true ? 'enabled' : 'disabled'}
                 onChange={(val) => updateSetting('glassBlur', val === 'enabled')}
                 items={[
                   { id: 'enabled', label: 'Enabled' },
@@ -432,8 +432,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
             <div
               className="settings-row"
               style={{
-                opacity: settings.glassBlur !== false ? 1 : 0.45,
-                pointerEvents: settings.glassBlur !== false ? 'auto' : 'none',
+                opacity: settings.glassBlur === true ? 1 : 0.45,
+                pointerEvents: settings.glassBlur === true ? 'auto' : 'none',
                 transition: 'opacity 0.15s ease'
               }}
             >
@@ -467,8 +467,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
             <div
               className="settings-row"
               style={{
-                opacity: settings.glassBlur !== false ? 1 : 0.45,
-                pointerEvents: settings.glassBlur !== false ? 'auto' : 'none',
+                opacity: settings.glassBlur === true ? 1 : 0.45,
+                pointerEvents: settings.glassBlur === true ? 'auto' : 'none',
                 transition: 'opacity 0.15s ease'
               }}
             >
@@ -502,8 +502,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
             <div
               className="settings-row"
               style={{
-                opacity: settings.glassBlur !== false ? 1 : 0.45,
-                pointerEvents: settings.glassBlur !== false ? 'auto' : 'none',
+                opacity: settings.glassBlur === true ? 1 : 0.45,
+                pointerEvents: settings.glassBlur === true ? 'auto' : 'none',
                 transition: 'opacity 0.15s ease'
               }}
             >
@@ -1630,7 +1630,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
             <div className="settings-exe-section-title">performance</div>
             {!isLinuxPlatform && (
               <>
-                {renderToggleRow('Glass Blur', settings.glassBlur !== false, (v) => updateSetting('glassBlur', v))}
+                {renderToggleRow('Glass Blur', settings.glassBlur === true, (v) => updateSetting('glassBlur', v))}
                 {renderSlider(
                   'Glass Blur Strength',
                   `${settings.glassBlurRadius ?? 16}px`,
@@ -1640,7 +1640,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                   settings.glassBlurRadius ?? 16,
                   ((settings.glassBlurRadius ?? 16) / 40) * 100,
                   (v) => updateSetting('glassBlurRadius', Math.round(v)),
-                  settings.glassBlur === false
+                  !settings.glassBlur
                 )}
                 {renderSlider(
                   'Glass Opacity',
@@ -1651,13 +1651,13 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
                   settings.glassOpacity ?? 0.82,
                   (((settings.glassOpacity ?? 0.82) - 0.3) / 0.68) * 100,
                   (v) => updateSetting('glassOpacity', v),
-                  settings.glassBlur === false
+                  !settings.glassBlur
                 )}
                 {renderToggleRow(
                   'Topbar Glass',
                   settings.topbarGlass !== false,
                   (v) => updateSetting('topbarGlass', v),
-                  settings.glassBlur === false
+                  !settings.glassBlur
                 )}
               </>
             )}

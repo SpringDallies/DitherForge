@@ -936,6 +936,7 @@ export const RightSidebar: React.FC = () => {
   const [isExportingAnim, setIsExportingAnim] = useState<boolean>(false);
   const [exportAnimPct, setExportAnimPct] = useState<number>(0);
   const [exportAnimPhase, setExportAnimPhase] = useState<ExportProgressPhase>('dithering');
+  const [exportAnimFrames, setExportAnimFrames] = useState<{ current: number; total: number }>({ current: 0, total: 0 });
   const exportAnimAbortRef = useRef<AbortController | null>(null);
   const [uiSkin, setUiSkin] = useState<string>(() => {
     try {
@@ -1900,6 +1901,7 @@ export const RightSidebar: React.FC = () => {
         scrollContentRef={scrollContentRef}
         lenisRef={lenisRef}
       />
+      <div className="sidebar-scroll-stage">
       <div ref={scrollWrapperRef} className="sidebar-scrollable-content">
         <div ref={scrollContentRef}>
         {/* TOP ACTION BLOCK */}
@@ -1950,16 +1952,20 @@ export const RightSidebar: React.FC = () => {
                   const ext = videoExportFormat.toLowerCase();
                   setIsExportingAnim(true);
                   setExportAnimPct(0);
+                  setExportAnimFrames({ current: 0, total: 0 });
                   setExportAnimPhase(ext === 'gif' ? 'dithering' : 'decoding');
 
                   const onSidebarProgress = (
                     p: number,
-                    _idx: number,
-                    _tot: number,
+                    idx: number,
+                    tot: number,
                     phase?: ExportProgressPhase
                   ) => {
                     if (ctrl.signal.aborted) return;
                     setExportAnimPct(Math.round(Math.max(0, Math.min(1, p)) * 100));
+                    if (typeof tot === 'number' && tot > 0) {
+                      setExportAnimFrames({ current: Math.min(tot, Math.max(0, idx)), total: tot });
+                    }
                     if (phase) setExportAnimPhase(phase);
                   };
 
@@ -1994,6 +2000,7 @@ export const RightSidebar: React.FC = () => {
                       }
                       setIsExportingAnim(false);
                       setExportAnimPct(0);
+                      setExportAnimFrames({ current: 0, total: 0 });
                     });
                   return;
                 }
@@ -2025,16 +2032,18 @@ export const RightSidebar: React.FC = () => {
                 addToast('Exported to Downloads folder', 'success');
               }}
             >
-              {isExportingAnim ? `Exporting (${exportAnimPct}%)` : (appMode === 'animation' ? 'Export Video' : 'Export Image')}
+              {isExportingAnim ? `Exporting ${exportAnimPct}%` : (appMode === 'animation' ? 'Export Video' : 'Export Image')}
             </button>
-            {uiSkin !== 'terminal' && !isExportingAnim && (
+            {uiSkin !== 'terminal' && (
               <button
                 type="button"
                 id="export-format-toggle"
                 className="export-format-toggle"
-                title="Click to switch export format"
+                disabled={isExportingAnim}
+                title={isExportingAnim ? 'Export in progress' : 'Click to switch export format'}
                 aria-label={`Export format: ${appMode === 'animation' ? videoExportFormat : exportFormat}. Click to change.`}
                 onClick={() => {
+                  if (isExportingAnim) return;
                   if (appMode === 'animation') {
                     const vOrder = ['GIF', 'MP4', 'MOV', 'WEBM'] as const;
                     const idx = vOrder.findIndex((f) => f === videoExportFormat);
@@ -2064,14 +2073,21 @@ export const RightSidebar: React.FC = () => {
           {isExportingAnim && (
             <div className="df-sidebar-export-progress" role="status" aria-live="polite">
               <div className="df-sidebar-export-progress-row">
-                <span className="df-sidebar-export-phase">
-                  {exportAnimPhase === 'decoding'
-                    ? 'Decoding…'
-                    : exportAnimPhase === 'dithering'
-                    ? 'Dithering…'
-                    : 'Encoding…'}{' '}
-                  {exportAnimPct}%
-                </span>
+                <div className="df-sidebar-export-meta">
+                  <span className="df-sidebar-export-dot" aria-hidden="true" />
+                  <span className="df-sidebar-export-phase">
+                    {exportAnimPhase === 'decoding'
+                      ? 'Decoding'
+                      : exportAnimPhase === 'dithering'
+                      ? 'Dithering'
+                      : 'Encoding'}
+                  </span>
+                  <span className="df-sidebar-export-stats">
+                    {exportAnimFrames.total > 0
+                      ? `${exportAnimFrames.current}/${exportAnimFrames.total} · ${exportAnimPct}%`
+                      : `${exportAnimPct}%`}
+                  </span>
+                </div>
                 <button
                   type="button"
                   className="df-sidebar-export-cancel"
@@ -2082,6 +2098,7 @@ export const RightSidebar: React.FC = () => {
                     }
                     setIsExportingAnim(false);
                     setExportAnimPct(0);
+                    setExportAnimFrames({ current: 0, total: 0 });
                   }}
                 >
                   Cancel
@@ -4396,6 +4413,11 @@ export const RightSidebar: React.FC = () => {
           </div>
         </div>
         </div>
+      </div>
+      <div className="sidebar-scroll-blur-band top b1" aria-hidden="true" />
+      <div className="sidebar-scroll-blur-band top b2" aria-hidden="true" />
+      <div className="sidebar-scroll-blur-band bottom b1" aria-hidden="true" />
+      <div className="sidebar-scroll-blur-band bottom b2" aria-hidden="true" />
       </div>
       <ColourForgeModal isOpen={isColourForgeOpen} onClose={() => setIsColourForgeOpen(false)} />
     </aside>

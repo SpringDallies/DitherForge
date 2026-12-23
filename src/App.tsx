@@ -96,11 +96,67 @@ export const App: React.FC = () => {
   const peekTimerRef = useRef<number | null>(null);
   const prevThemeRef = useRef<string | null>(null);
   const themeSwitchTimerRef = useRef<number | null>(null);
+  const lastClickPosRef = useRef<{ x: number; y: number } | null>(null);
 
-  // Sync theme with document root & body
+  // Track last pointer click so the theme transition blooms directly from the chosen theme button
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      lastClickPosRef.current = { x: e.clientX, y: e.clientY };
+    };
+    window.addEventListener('pointerdown', onPointerDown, { passive: true, capture: true });
+    return () => window.removeEventListener('pointerdown', onPointerDown, { capture: true });
+  }, []);
+
+  // Sync theme atomically on <html> & <body> inside a GPU-composited View Transition
   useEffect(() => {
     const root = document.documentElement;
-    if (prevThemeRef.current !== null && prevThemeRef.current !== activeTheme) {
+    const applyThemeAttrs = () => {
+      root.setAttribute('data-theme', activeTheme);
+      document.body.setAttribute('data-theme', activeTheme);
+    };
+
+    if (prevThemeRef.current === null || prevThemeRef.current === activeTheme) {
+      prevThemeRef.current = activeTheme;
+      applyThemeAttrs();
+      return;
+    }
+    prevThemeRef.current = activeTheme;
+
+    const animsEnabled = root.getAttribute('data-animations') !== 'false';
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const startVT = (document as Document & { startViewTransition?: (cb: () => void) => { finished: Promise<void> } }).startViewTransition;
+
+    if (animsEnabled && !reducedMotion && typeof startVT === 'function') {
+      const origin = lastClickPosRef.current ?? { x: window.innerWidth * 0.5, y: 28 };
+      const maxX = Math.max(origin.x, window.innerWidth - origin.x);
+      const maxY = Math.max(origin.y, window.innerHeight - origin.y);
+      const radius = Math.ceil(Math.hypot(maxX, maxY));
+      root.style.setProperty('--theme-origin-x', `${Math.round(origin.x)}px`);
+      root.style.setProperty('--theme-origin-y', `${Math.round(origin.y)}px`);
+      root.style.setProperty('--theme-origin-r', `${radius}px`);
+      try {
+        const vt = startVT.call(document, () => {
+          root.classList.add('df-theme-snap');
+          applyThemeAttrs();
+          void root.offsetHeight;
+        });
+        if (vt && vt.finished && typeof vt.finished.finally === 'function') {
+          vt.finished.finally(() => {
+            root.classList.remove('df-theme-snap');
+          });
+        } else {
+          window.requestAnimationFrame(() => root.classList.remove('df-theme-snap'));
+        }
+        return;
+      } catch {
+        root.classList.remove('df-theme-snap');
+      }
+    }
+
+    if (animsEnabled && !reducedMotion) {
       root.classList.add('df-theme-switching');
       if (themeSwitchTimerRef.current !== null) {
         window.clearTimeout(themeSwitchTimerRef.current);
@@ -108,16 +164,18 @@ export const App: React.FC = () => {
       themeSwitchTimerRef.current = window.setTimeout(() => {
         root.classList.remove('df-theme-switching');
         themeSwitchTimerRef.current = null;
-      }, 600);
+      }, 260);
     }
-    prevThemeRef.current = activeTheme;
-    root.setAttribute('data-theme', activeTheme);
-    document.body.setAttribute('data-theme', activeTheme);
+    applyThemeAttrs();
   }, [activeTheme]);
 
-  // Detect platform for CSS targeting (Linux disables glass blur)
+  // Detect platform & runtime for CSS targeting (only Tauri WebKitGTK on Linux lacks reliable backdrop-filter)
   useEffect(() => {
     const platform = typeof navigator !== 'undefined' ? navigator.platform : '';
+    const isTauriRuntime =
+      typeof window !== 'undefined' &&
+      ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
+    document.documentElement.setAttribute('data-runtime', isTauriRuntime ? 'tauri' : 'browser');
     if (/linux/i.test(platform)) {
       document.documentElement.setAttribute('data-platform', 'linux');
     } else if (/win/i.test(platform)) {
@@ -265,7 +323,6 @@ export const App: React.FC = () => {
   return (
     <div
       className={`app-container ${isFullScreen ? 'fullscreen' : ''} ${isPeekOpen ? 'peek-open' : ''}`}
-      data-theme={activeTheme}
     >
       {/* Full-screen Edge-Peek Zone */}
       {isFullScreen && (

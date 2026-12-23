@@ -41,6 +41,11 @@ export interface DitherForgeSettings {
   recentFilesLimit: number;
   smoothScroll: boolean;
   scrollFade: boolean;
+  scrollEdgeStyle?: 'fade' | 'blur' | 'none';
+  scrollEdgeBlur?: number;
+  scrollEdgeSize?: number;
+  scrollEdgeHardness?: number;
+  scrollEdgeBlend?: number;
   sliderHolder: boolean;
   scrollTightness: number;
   scrollDuration: number;
@@ -80,7 +85,12 @@ export const DEFAULT_SETTINGS: DitherForgeSettings = {
   defaultExportFormat: 'png',
   recentFilesLimit: 8,
   smoothScroll: true,
-  scrollFade: true,
+  scrollFade: false,
+  scrollEdgeStyle: 'blur',
+  scrollEdgeBlur: 3,
+  scrollEdgeSize: 72,
+  scrollEdgeHardness: 0,
+  scrollEdgeBlend: 100,
   sliderHolder: true,
   scrollTightness: 0.25,
   scrollDuration: 1.2,
@@ -115,12 +125,21 @@ export const DEFAULT_SETTINGS: DitherForgeSettings = {
 const SETTINGS_STORAGE_KEY = 'ditherforge_settings';
 const SETTINGS_VERSION = 3;
 
-export function applyPerformanceSettings(settings: DitherForgeSettings): void {
-  if (typeof document === 'undefined') return;
+function isLinuxTauriRuntime(): boolean {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return false;
   const isLinux =
     document.documentElement.getAttribute('data-platform') === 'linux' ||
     (typeof navigator !== 'undefined' && /linux/i.test(navigator.platform));
-  const isGlass = !isLinux && settings.glassBlur !== false;
+  const isTauri =
+    document.documentElement.getAttribute('data-runtime') === 'tauri' ||
+    '__TAURI_INTERNALS__' in window ||
+    '__TAURI__' in window;
+  return isLinux && isTauri;
+}
+
+export function applyPerformanceSettings(settings: DitherForgeSettings): void {
+  if (typeof document === 'undefined') return;
+  const isGlass = !isLinuxTauriRuntime() && settings.glassBlur !== false;
   const isTopbarGlass = isGlass && settings.topbarGlass !== false;
   document.documentElement.setAttribute('data-glass-blur', isGlass ? 'true' : 'false');
   document.documentElement.setAttribute('data-topbar-glass', isTopbarGlass ? 'true' : 'false');
@@ -135,7 +154,30 @@ export function applyPerformanceSettings(settings: DitherForgeSettings): void {
     'data-viewport-pixel-handling',
     normalizeViewportPixelHandling(settings.viewportZoomPixelHandling)
   );
-  document.documentElement.setAttribute('data-scroll-fade', settings.scrollFade !== false ? 'true' : 'false');
+  const effectiveScrollEdge =
+    settings.scrollEdgeStyle ?? (settings.scrollFade !== false ? 'fade' : 'none');
+  document.documentElement.setAttribute('data-scroll-edge', effectiveScrollEdge);
+  document.documentElement.setAttribute('data-scroll-fade', effectiveScrollEdge === 'fade' ? 'true' : 'false');
+  const edgeBlur = Math.max(0, settings.scrollEdgeBlur ?? 3);
+  const edgeSize = Math.max(12, settings.scrollEdgeSize ?? 72);
+  const edgeHardness = Math.max(0, Math.min(100, settings.scrollEdgeHardness ?? 0)) / 100;
+  const edgeBlend = Math.max(0, Math.min(100, settings.scrollEdgeBlend ?? 100)) / 100;
+  // Optimized 2-pass cumulative progressive blur (halves GPU cost vs 4 layers/edge):
+  // Both layers are 100% opaque at the utmost edge (0%) and peel off smoothly toward center.
+  const falloffExp = 2.1 - edgeBlend * 1.35; // 2.1 -> 0.75
+  const h1 = edgeSize * (0.42 + edgeBlend * 0.14 + edgeHardness * 0.24);
+  const h2 = edgeSize;
+  const p1 = Math.round(edgeHardness * 54); // capped so there is always a smooth feather tail
+  const p2 = Math.round(edgeHardness * 38);
+  const rs = document.documentElement.style;
+  rs.setProperty('--scroll-edge-blur', `${edgeBlur}px`);
+  rs.setProperty('--scroll-edge-size', `${edgeSize}px`);
+  rs.setProperty('--scroll-edge-b1-h', `${h1.toFixed(1)}px`);
+  rs.setProperty('--scroll-edge-b2-h', `${h2.toFixed(1)}px`);
+  rs.setProperty('--scroll-edge-b1-blur', `${edgeBlur.toFixed(2)}px`);
+  rs.setProperty('--scroll-edge-b2-blur', `${(edgeBlur * Math.pow(0.48, falloffExp)).toFixed(2)}px`);
+  rs.setProperty('--scroll-edge-b1-hold', `${p1}%`);
+  rs.setProperty('--scroll-edge-b2-hold', `${p2}%`);
   document.documentElement.setAttribute('data-slider-holder', settings.sliderHolder !== false ? 'true' : 'false');
   document.documentElement.setAttribute('data-ui-skin', settings.uiSkin || 'default');
 
@@ -248,6 +290,15 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
     setLogFilter((prev) => ({ ...prev, [cat]: !prev[cat] }));
   };
 
+  useEffect(() => {
+    const syncSettings = (e: Event) => {
+      const detail = (e as CustomEvent<DitherForgeSettings>).detail;
+      setSettings(detail || getStoredSettings());
+    };
+    window.addEventListener('ditherforge_settings_changed', syncSettings);
+    return () => window.removeEventListener('ditherforge_settings_changed', syncSettings);
+  }, []);
+
   const filteredLogs = devLogs.filter((entry) => logFilter[entry.category] !== false);
 
   const availableCategories = [...new Set(devLogs.map((e) => e.category))];
@@ -314,7 +365,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
     }
   };
 
-  const isTerminal = (settings.uiSkin ?? 'default') === 'terminal';
+  const domSkin = typeof document !== 'undefined' ? document.documentElement.getAttribute('data-ui-skin') : null;
+  const isTerminal = (domSkin || settings.uiSkin || 'default') === 'terminal';
 
   const settingsContent = (
     <>
@@ -357,11 +409,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
           <div className="settings-section">
             <div className="settings-section-title">PERFORMANCE</div>
 
-            {!(
-              typeof document !== 'undefined' &&
-              (document.documentElement.getAttribute('data-platform') === 'linux' ||
-                (typeof navigator !== 'undefined' && /linux/i.test(navigator.platform)))
-            ) && (
+            {!isLinuxTauriRuntime() && (
             <>
               <div className="settings-row">
               <div>
@@ -1069,21 +1117,96 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
 
             <div className="settings-row">
               <div>
-                <div className="settings-label">Scroll fade</div>
+                <div className="settings-label">Scroll edge</div>
                 <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', marginTop: '2px' }}>
-                  Softly fade overflowing content at the top and bottom of scrollable panels.
+                  Softly fade or frosted-blur overflowing content at scroll edges.
                 </div>
               </div>
               <Dropdown
                 width={130}
-                value={settings.scrollFade !== false ? 'enabled' : 'disabled'}
-                onChange={(val) => updateSetting('scrollFade', val === 'enabled')}
+                value={settings.scrollEdgeStyle ?? (settings.scrollFade !== false ? 'fade' : 'none')}
+                onChange={(val) => {
+                  const style = val as 'fade' | 'blur' | 'none';
+                  const next = { ...settings, scrollEdgeStyle: style, scrollFade: style === 'fade' };
+                  setSettings(next);
+                  saveStoredSettings(next);
+                }}
                 items={[
-                  { id: 'enabled', label: 'Enabled' },
-                  { id: 'disabled', label: 'Disabled' }
+                  { id: 'fade', label: 'Fade' },
+                  { id: 'blur', label: 'Blur' },
+                  { id: 'none', label: 'Off' }
                 ]}
               />
             </div>
+
+            {(settings.scrollEdgeStyle ?? (settings.scrollFade !== false ? 'fade' : 'none')) === 'blur' && (
+              <>
+                <div className="settings-row">
+                  <span className="settings-label">Edge blur strength</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '160px' }}>
+                    <SmoothSlider
+                      className="control-slider"
+                      min={2}
+                      max={24}
+                      step={1}
+                      value={settings.scrollEdgeBlur ?? 3}
+                      onChange={(e) => updateSetting('scrollEdgeBlur', Number(e.target.value))}
+                    />
+                    <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)', minWidth: '30px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                      {settings.scrollEdgeBlur ?? 3}px
+                    </span>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <span className="settings-label">Edge blur height</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '160px' }}>
+                    <SmoothSlider
+                      className="control-slider"
+                      min={14}
+                      max={72}
+                      step={2}
+                      value={settings.scrollEdgeSize ?? 72}
+                      onChange={(e) => updateSetting('scrollEdgeSize', Number(e.target.value))}
+                    />
+                    <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)', minWidth: '30px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                      {settings.scrollEdgeSize ?? 72}px
+                    </span>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <span className="settings-label">Edge blur hardness</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '160px' }}>
+                    <SmoothSlider
+                      className="control-slider"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={settings.scrollEdgeHardness ?? 0}
+                      onChange={(e) => updateSetting('scrollEdgeHardness', Number(e.target.value))}
+                    />
+                    <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)', minWidth: '30px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                      {settings.scrollEdgeHardness ?? 0}%
+                    </span>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <span className="settings-label">Edge blur blend</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '160px' }}>
+                    <SmoothSlider
+                      className="control-slider"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={settings.scrollEdgeBlend ?? 100}
+                      onChange={(e) => updateSetting('scrollEdgeBlend', Number(e.target.value))}
+                    />
+                    <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)', minWidth: '30px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                      {settings.scrollEdgeBlend ?? 100}%
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="settings-row">
               <div>
@@ -1321,10 +1444,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
   );
 
   if (isTerminal) {
-    const isLinuxPlatform =
-      typeof document !== 'undefined' &&
-      (document.documentElement.getAttribute('data-platform') === 'linux' ||
-        (typeof navigator !== 'undefined' && /linux/i.test(navigator.platform)));
+    const isLinuxPlatform = isLinuxTauriRuntime();
 
     const renderSelectRow = (
       id: string,
@@ -1735,7 +1855,70 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
               (v) => updateSetting('scrollDuration', v),
               settings.smoothScroll === false
             )}
-            {renderToggleRow('Scroll Fade', settings.scrollFade !== false, (v) => updateSetting('scrollFade', v))}
+            {renderSelectRow(
+              'scrollEdgeStyle',
+              'Scroll Edge',
+              settings.scrollEdgeStyle ?? (settings.scrollFade !== false ? 'fade' : 'none'),
+              [
+                { id: 'fade', label: 'Fade' },
+                { id: 'blur', label: 'Blur' },
+                { id: 'none', label: 'Off' }
+              ],
+              (val) => {
+                const style = val as 'fade' | 'blur' | 'none';
+                const next = { ...settings, scrollEdgeStyle: style, scrollFade: style === 'fade' };
+                setSettings(next);
+                saveStoredSettings(next);
+              }
+            )}
+            {(settings.scrollEdgeStyle ?? (settings.scrollFade !== false ? 'fade' : 'none')) === 'blur' && (
+              <>
+                {renderSlider(
+                  'Edge Blur Strength',
+                  `${settings.scrollEdgeBlur ?? 3}px`,
+                  2,
+                  24,
+                  1,
+                  settings.scrollEdgeBlur ?? 3,
+                  (((settings.scrollEdgeBlur ?? 3) - 2) / 22) * 100,
+                  (v) => updateSetting('scrollEdgeBlur', v),
+                  false
+                )}
+                {renderSlider(
+                  'Edge Blur Height',
+                  `${settings.scrollEdgeSize ?? 72}px`,
+                  14,
+                  72,
+                  2,
+                  settings.scrollEdgeSize ?? 72,
+                  (((settings.scrollEdgeSize ?? 72) - 14) / 58) * 100,
+                  (v) => updateSetting('scrollEdgeSize', v),
+                  false
+                )}
+                {renderSlider(
+                  'Edge Blur Hardness',
+                  `${settings.scrollEdgeHardness ?? 0}%`,
+                  0,
+                  100,
+                  5,
+                  settings.scrollEdgeHardness ?? 0,
+                  settings.scrollEdgeHardness ?? 0,
+                  (v) => updateSetting('scrollEdgeHardness', v),
+                  false
+                )}
+                {renderSlider(
+                  'Edge Blur Blend',
+                  `${settings.scrollEdgeBlend ?? 100}%`,
+                  0,
+                  100,
+                  5,
+                  settings.scrollEdgeBlend ?? 100,
+                  settings.scrollEdgeBlend ?? 100,
+                  (v) => updateSetting('scrollEdgeBlend', v),
+                  false
+                )}
+              </>
+            )}
             {renderToggleRow('Slider Holder', settings.sliderHolder !== false, (v) => updateSetting('sliderHolder', v))}
 
             {renderSelectRow(

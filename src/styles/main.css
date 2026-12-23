@@ -832,21 +832,22 @@ canvas#hqPresentationCanvas {
   }
 }
 
-/* Linux: disable glass blur entirely (backdrop-filter broken on WebKitGTK) */
-[data-platform="linux"] *,
-[data-platform="linux"] *::before,
-[data-platform="linux"] *::after {
+/* Linux Tauri (WebKitGTK) only: disable glass blur where backdrop-filter is broken.
+   Linux browsers (Chromium/Firefox) support backdrop-filter natively and keep blur effects enabled. */
+[data-platform="linux"][data-runtime="tauri"] *,
+[data-platform="linux"][data-runtime="tauri"] *::before,
+[data-platform="linux"][data-runtime="tauri"] *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
-[data-platform="linux"] .glass-panel,
-[data-platform="linux"] .popover,
-[data-platform="linux"] .dropdown-menu,
-[data-platform="linux"] .modal-content,
-[data-platform="linux"] .top-menubar,
-[data-platform="linux"] .right-sidebar,
-[data-platform="linux"] .floating-toolbar,
-[data-platform="linux"] .speed-popover {
+[data-platform="linux"][data-runtime="tauri"] .glass-panel,
+[data-platform="linux"][data-runtime="tauri"] .popover,
+[data-platform="linux"][data-runtime="tauri"] .dropdown-menu,
+[data-platform="linux"][data-runtime="tauri"] .modal-content,
+[data-platform="linux"][data-runtime="tauri"] .top-menubar,
+[data-platform="linux"][data-runtime="tauri"] .right-sidebar,
+[data-platform="linux"][data-runtime="tauri"] .floating-toolbar,
+[data-platform="linux"][data-runtime="tauri"] .speed-popover {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   background-color: var(--bg-panel, #18181b) !important;

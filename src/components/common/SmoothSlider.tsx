@@ -5,7 +5,7 @@ export interface SmoothSliderProps
   thumbWidth?: number;
 }
 
-const DRAG_EMIT_INTERVAL_MS = 48;
+const DRAG_EMIT_INTERVAL_MS = 64;
 
 function snapToStep(raw: number, min: number, max: number, step?: number | string): number {
   const clamped = Math.max(min, Math.min(max, raw));
@@ -67,6 +67,8 @@ export const SmoothSlider = React.forwardRef<HTMLInputElement, SmoothSliderProps
 
     const rafRef = useRef<number | null>(null);
     const pendingEmitTimerRef = useRef<number | null>(null);
+    const wrapLeftRef = useRef<number>(0);
+    const wrapWidthRef = useRef<number>(0);
 
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
@@ -87,9 +89,15 @@ export const SmoothSlider = React.forwardRef<HTMLInputElement, SmoothSliderProps
           inputRef.current.style.setProperty('--slider-fill', `${clamped.toFixed(2)}%`);
         }
         if (thumbRef.current) {
-          const offsetPx = (clamped / 100) * thumbWidth;
-          thumbRef.current.style.left = `calc(${clamped.toFixed(2)}% - ${offsetPx.toFixed(2)}px)`;
-          thumbRef.current.style.transform = 'translateY(-50%)';
+          const width = wrapWidthRef.current || wrapRef.current?.clientWidth || 0;
+          if (width > 0) {
+            const usable = Math.max(0, width - thumbWidth);
+            const xPx = (clamped / 100) * usable;
+            thumbRef.current.style.transform = `translate3d(${xPx.toFixed(2)}px, -50%, 0)`;
+          } else {
+            const offsetPx = (clamped / 100) * thumbWidth;
+            thumbRef.current.style.transform = `translate3d(calc(${clamped.toFixed(2)}% - ${offsetPx.toFixed(2)}px), -50%, 0)`;
+          }
         }
       },
       [thumbWidth],
@@ -150,14 +158,14 @@ export const SmoothSlider = React.forwardRef<HTMLInputElement, SmoothSliderProps
       }
       lastFrameTimeRef.current = performance.now();
       const tick = (now: number) => {
-        const dt = Math.max(1, Math.min(34, now - lastFrameTimeRef.current));
+        const dtSec = Math.max(0.001, Math.min(0.05, (now - lastFrameTimeRef.current) / 1000));
         lastFrameTimeRef.current = now;
 
         const destPct = isDraggingRef.current ? pointerPctRef.current : targetPctRef.current;
         const cur = currentPctRef.current;
         const diff = destPct - cur;
 
-        if (Math.abs(diff) < 0.05) {
+        if (Math.abs(diff) < 0.04) {
           currentPctRef.current = destPct;
           applyVisuals(destPct);
           if (isDraggingRef.current) {
@@ -167,27 +175,14 @@ export const SmoothSlider = React.forwardRef<HTMLInputElement, SmoothSliderProps
           return;
         }
 
-        // Smoothly animate through skipped frames:
-        // Base sweep speed scales with measured cursor speed so fast flicks
-        // sweep cleanly across intermediate frames instead of teleporting.
-        const minSweepPerMs = 0.35; // brisk baseline glide when cursor stops
-        const adaptivePerMs = Math.max(minSweepPerMs, dragSpeedPctPerMsRef.current * 0.92);
-        const maxDelta = adaptivePerMs * dt;
-        const easeDelta = diff * 0.55;
-        const stepDelta =
-          Math.abs(diff) <= maxDelta
-            ? easeDelta
-            : Math.sign(diff) * Math.max(Math.abs(easeDelta), maxDelta);
-
-        // Never overshoot destination
-        const next =
-          Math.abs(stepDelta) >= Math.abs(diff) ? destPct : cur + stepDelta;
+        // Frame-rate-independent exponential glide (consistent across 60/120/144Hz, zero step jitter)
+        const k = 1 - Math.exp(-dtSec * 24);
+        const next = cur + diff * k;
 
         currentPctRef.current = next;
-        dragSpeedPctPerMsRef.current *= 0.9;
         applyVisuals(next);
 
-        // Emit intermediate frames as we animate across them during live drag
+        // Emit intermediate frames during live drag (throttled so React never starves the GPU loop)
         if (isDraggingRef.current) {
           emitForPct(next, false);
         }
@@ -204,9 +199,24 @@ export const SmoothSlider = React.forwardRef<HTMLInputElement, SmoothSliderProps
     }, [targetPct, startAnim]);
 
     useEffect(() => {
+      const el = wrapRef.current;
+      if (el) {
+        wrapWidthRef.current = el.clientWidth;
+      }
       currentPctRef.current = targetPct;
       applyVisuals(targetPct);
+
+      let ro: ResizeObserver | null = null;
+      if (el && typeof ResizeObserver !== 'undefined') {
+        ro = new ResizeObserver(() => {
+          wrapWidthRef.current = el.clientWidth;
+          applyVisuals(currentPctRef.current);
+        });
+        ro.observe(el);
+      }
+
       return () => {
+        ro?.disconnect();
         cancelAnim();
         if (pendingEmitTimerRef.current !== null) {
           window.clearTimeout(pendingEmitTimerRef.current);
@@ -217,14 +227,19 @@ export const SmoothSlider = React.forwardRef<HTMLInputElement, SmoothSliderProps
     }, []);
 
     const updatePointerFromClientX = useCallback(
-      (clientX: number, trackSpeed: boolean): number => {
+      (clientX: number, trackSpeed: boolean, refreshRect = false): number => {
         const el = wrapRef.current;
         if (!el) return pointerPctRef.current;
-        const rect = el.getBoundingClientRect();
-        if (rect.width <= 0) return pointerPctRef.current;
+        if (refreshRect || wrapWidthRef.current <= 0) {
+          const rect = el.getBoundingClientRect();
+          wrapLeftRef.current = rect.left;
+          wrapWidthRef.current = rect.width;
+        }
+        const width = wrapWidthRef.current;
+        if (width <= 0) return pointerPctRef.current;
 
-        const usable = Math.max(1, rect.width - thumbWidth);
-        const rawPx = clientX - rect.left - thumbWidth / 2;
+        const usable = Math.max(1, width - thumbWidth);
+        const rawPx = clientX - wrapLeftRef.current - thumbWidth / 2;
         const pct = Math.max(0, Math.min(100, (rawPx / usable) * 100));
 
         const now = performance.now();
@@ -267,7 +282,7 @@ export const SmoothSlider = React.forwardRef<HTMLInputElement, SmoothSliderProps
       lastClientXRef.current = e.clientX;
       lastMoveTimeRef.current = performance.now();
       dragSpeedPctPerMsRef.current = 0.4;
-      const pct = updatePointerFromClientX(e.clientX, false);
+      const pct = updatePointerFromClientX(e.clientX, false, true);
       pointerPctRef.current = pct;
       startAnim(false);
       if (inputRef.current) {
@@ -295,7 +310,7 @@ export const SmoothSlider = React.forwardRef<HTMLInputElement, SmoothSliderProps
       } catch {
         // Ignore
       }
-      const pct = updatePointerFromClientX(e.clientX, false);
+      const pct = updatePointerFromClientX(e.clientX, false, true);
       pointerPctRef.current = pct;
       isDraggingRef.current = false;
       setIsDragging(false);

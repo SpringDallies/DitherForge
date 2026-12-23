@@ -834,8 +834,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
         title="Export.exe"
         isOpen={isOpen}
         onClose={handleCloseModal}
-        defaultSize={{ w: 430, h: isExportingSequence ? 222 : 184 }}
-        minSize={{ w: 300, h: 164 }}
+        defaultSize={{ w: 430, h: isExportingSequence ? 232 : 184 }}
+        minSize={{ w: 320, h: isExportingSequence ? 232 : 184 }}
         disableResize={openOptMenu !== null}
         backgroundUrl={exeBgUrl}
         dataModal="export"

@@ -47,8 +47,8 @@ export const TerminalWindow: React.FC<TerminalWindowProps> = ({
 
   if (!isOpen) return null;
 
-  const resolvedW = Math.min(size.w, Math.max(minSize.w, window.innerWidth - 24));
-  const resolvedH = Math.min(size.h, Math.max(minSize.h, window.innerHeight - 56));
+  const resolvedW = Math.min(Math.max(size.w, minSize.w), Math.max(minSize.w, window.innerWidth - 24));
+  const resolvedH = Math.min(Math.max(size.h, minSize.h), Math.max(minSize.h, window.innerHeight - 56));
   const resolvedPos = pos ?? {
     x: Math.max(12, Math.round((window.innerWidth - resolvedW) / 2)),
     y: Math.max(44, Math.round((window.innerHeight - resolvedH) / 2)),

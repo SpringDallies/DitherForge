@@ -32,7 +32,22 @@ export function useLenis<T extends HTMLElement = HTMLElement>(
   options?: UseLenisOptions<T>
 ) {
   const lenisRef = useRef<Lenis | null>(null);
+  const boundWrapperRef = useRef<T | null>(null);
+  const boundContentRef = useRef<T | null>(null);
+  const [mountNonce, setMountNonce] = useState(0);
   const [settings, setSettings] = useState<DitherForgeSettings>(getStoredSettings);
+
+  // Detect if the underlying wrapper/content DOM nodes were swapped (e.g., Vite HMR or conditional wrapper changes)
+  useEffect(() => {
+    const nextWrapper = resolveElement(options?.wrapper);
+    const nextContent = resolveElement(options?.content);
+    if (
+      lenisRef.current &&
+      (nextWrapper !== boundWrapperRef.current || nextContent !== boundContentRef.current)
+    ) {
+      setMountNonce((n) => n + 1);
+    }
+  });
 
   useEffect(() => {
     const handleSettingsChange = (e: Event) => {
@@ -89,16 +104,21 @@ export function useLenis<T extends HTMLElement = HTMLElement>(
       overscroll: true,
     });
     lenisRef.current = lenis;
+    boundWrapperRef.current = wrapper ?? null;
+    boundContentRef.current = content ?? null;
 
     return () => {
       lenis.destroy();
       lenisRef.current = null;
+      boundWrapperRef.current = null;
+      boundContentRef.current = null;
     };
   }, [
     options?.wrapper,
     options?.content,
     options?.wheelMultiplier,
-    settings.smoothScroll
+    settings.smoothScroll,
+    mountNonce
   ]);
 
   // Dynamically update Lenis tuning parameters without rebuilding the instance

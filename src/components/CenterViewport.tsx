@@ -384,7 +384,10 @@ export const CenterViewport: React.FC = () => {
   const videoCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const sourceImageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scrubRafRef = useRef<number | null>(null);
+  const scrubPendingEmitRef = useRef<number | null>(null);
   const scrubTargetPctRef = useRef<number>(0);
+  const scrubVelocityPctPerSecRef = useRef<number>(0);
+  const scrubCoastActiveRef = useRef<boolean>(false);
   const scrubCurrentPctRef = useRef<number>(0);
   const scrubSpeedPctPerMsRef = useRef<number>(0.25);
   const scrubLastMoveTimeRef = useRef<number>(0);
@@ -392,7 +395,12 @@ export const CenterViewport: React.FC = () => {
   const scrubLastEmitTimeRef = useRef<number>(0);
   const isScrubbingRef = useRef<boolean>(false);
   const trackDragRafRef = useRef<number | null>(null);
+  const trackMomentumRafRef = useRef<number | null>(null);
+  const trackMomentumFlushRef = useRef<(() => void) | null>(null);
+  const coastingTrackBarIdRef = useRef<string | null>(null);
+  const trackBarRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const lastRenderMsUpdateWallRef = useRef<number>(0);
+  const lastRenderMsValueRef = useRef<number>(0);
   const [showSlowDitherAnvil, setShowSlowDitherAnvil] = useState(false);
 
   const hasImage = useAppStore((state) => state.hasImage);
@@ -2232,18 +2240,20 @@ export const CenterViewport: React.FC = () => {
     // inside ditherWorkerClient.runRustPipeline (Tauri). Do not re-apply on main thread.
 
     const elapsedMs = performance.now() - t0;
+    lastRenderMsValueRef.current = elapsedMs;
     const nowWall = performance.now();
-    // Throttle Zustand store updates of lastRenderMs during active playback/scrubbing to avoid TopMenuBar re-render storms
-    if (!isPlaying && !isScrubbingTimeline) {
+    // Throttle Zustand store updates of lastRenderMs during active playback/scrubbing/slider dragging
+    // to prevent TopMenuBar & sibling re-render storms while dragging sliders.
+    const shouldUpdateStats =
+      (!isPlaying && !isScrubbingTimeline && !isDraggingSlider) ||
+      nowWall - lastRenderMsUpdateWallRef.current >= (isDraggingSlider ? 250 : 200);
+    if (shouldUpdateStats) {
       lastRenderMsUpdateWallRef.current = nowWall;
       setLastRenderMs(elapsedMs);
-      useAppStore.getState().setActiveBackend(EngineBridge.getLastBackend() as 'rust' | 'js' | 'js-fallback');
-      useAppStore.getState().setBackendError(EngineBridge.lastError);
-    } else if (nowWall - lastRenderMsUpdateWallRef.current >= 200) {
-      lastRenderMsUpdateWallRef.current = nowWall;
-      setLastRenderMs(elapsedMs);
-      useAppStore.getState().setActiveBackend(EngineBridge.getLastBackend() as 'rust' | 'js' | 'js-fallback');
-      useAppStore.getState().setBackendError(EngineBridge.lastError);
+      const st = useAppStore.getState();
+      const nextBackend = EngineBridge.getLastBackend() as 'rust' | 'js' | 'js-fallback';
+      if (st.activeBackend !== nextBackend) st.setActiveBackend(nextBackend);
+      if (st.backendError !== EngineBridge.lastError) st.setBackendError(EngineBridge.lastError);
     }
 
     // Store in Rendered frame cache (strictly bounded to 128 MB)
@@ -2664,10 +2674,19 @@ export const CenterViewport: React.FC = () => {
     }
 
     if (isDraggingSlider) {
-      const rafId = requestAnimationFrame(() => {
+      // Give the main thread adaptive breathing room scaled to recent render time so
+      // RightSidebar slider dragging stays silky at 60/120fps even on heavy algorithms.
+      const delayMs = Math.max(0, Math.min(180, Math.round(lastRenderMsValueRef.current * 0.75)));
+      if (delayMs === 0) {
+        const rafId = requestAnimationFrame(() => {
+          executeRenderPipeline();
+        });
+        return () => cancelAnimationFrame(rafId);
+      }
+      const timerId = window.setTimeout(() => {
         executeRenderPipeline();
-      });
-      return () => cancelAnimationFrame(rafId);
+      }, delayMs);
+      return () => clearTimeout(timerId);
     }
 
     executeRenderPipeline();
@@ -2695,7 +2714,8 @@ export const CenterViewport: React.FC = () => {
     });
   }, [subdivisions, duration]);
 
-  // Velocity-tracked 60/120fps Playhead Scrubbing with frame-sweep & magnetic clip to ruler markers
+  // Smooth 60/120fps Playhead Scrubbing & Click-to-Seek
+  // Cancels stale queued emits and keeps the glide alive across mouseup on single clicks.
   const startScrubSweep = useCallback((restart = false) => {
     if (restart && scrubRafRef.current !== null) {
       cancelAnimationFrame(scrubRafRef.current);
@@ -2706,44 +2726,65 @@ export const CenterViewport: React.FC = () => {
     scrubLastFrameTimeRef.current = performance.now();
 
     const tick = (now: number) => {
-      const dt = Math.max(1, Math.min(34, now - scrubLastFrameTimeRef.current));
+      const dtSec = Math.max(0.001, Math.min(0.05, (now - scrubLastFrameTimeRef.current) / 1000));
       scrubLastFrameTimeRef.current = now;
+
+      // Apply quick-flick release momentum only when coasting (zero bounce, clamped to [0, 100])
+      if (scrubCoastActiveRef.current) {
+        const vel = scrubVelocityPctPerSecRef.current;
+        const nextDest = Math.max(0, Math.min(100, scrubTargetPctRef.current + vel * dtSec));
+        scrubTargetPctRef.current = nextDest;
+        scrubVelocityPctPerSecRef.current = vel * Math.exp(-dtSec * 7.5);
+        if (Math.abs(scrubVelocityPctPerSecRef.current) < 2.5 || nextDest === 0 || nextDest === 100) {
+          scrubVelocityPctPerSecRef.current = 0;
+          scrubCoastActiveRef.current = false;
+        }
+      }
 
       const destPct = scrubTargetPctRef.current;
       const cur = scrubCurrentPctRef.current;
       const diff = destPct - cur;
 
-      if (Math.abs(diff) < 0.05) {
+      if (!scrubCoastActiveRef.current && Math.abs(diff) < 0.04) {
         scrubCurrentPctRef.current = destPct;
         if (playheadDomRef.current) {
-          playheadDomRef.current.style.left = `${destPct.toFixed(2)}%`;
+          playheadDomRef.current.style.left = `${destPct.toFixed(3)}%`;
+        }
+        if (timecodeCurrentRef.current) {
+          timecodeCurrentRef.current.textContent = formatTimecode((destPct / 100) * duration);
+        }
+        if (scrubPendingEmitRef.current !== null) {
+          window.clearTimeout(scrubPendingEmitRef.current);
+          scrubPendingEmitRef.current = null;
         }
         const finalTime = (destPct / 100) * duration;
-        window.setTimeout(() => setCurrentTime(finalTime), 0);
         scrubRafRef.current = null;
+        setCurrentTime(finalTime);
         return;
       }
 
-      const adaptivePerMs = Math.max(0.35, scrubSpeedPctPerMsRef.current * 0.92);
-      const maxDelta = adaptivePerMs * dt;
-      const easeDelta = diff * 0.55;
-      const stepDelta =
-        Math.abs(diff) <= maxDelta
-          ? easeDelta
-          : Math.sign(diff) * Math.max(Math.abs(easeDelta), maxDelta);
-
-      const next = Math.abs(stepDelta) >= Math.abs(diff) ? destPct : cur + stepDelta;
+      const k = 1 - Math.exp(-dtSec * 22);
+      const next = cur + diff * k;
       scrubCurrentPctRef.current = next;
-      scrubSpeedPctPerMsRef.current *= 0.9;
 
       if (playheadDomRef.current) {
-        playheadDomRef.current.style.left = `${next.toFixed(2)}%`;
+        playheadDomRef.current.style.left = `${next.toFixed(3)}%`;
+      }
+      if (timecodeCurrentRef.current) {
+        timecodeCurrentRef.current.textContent = formatTimecode((next / 100) * duration);
       }
 
-      if (now - scrubLastEmitTimeRef.current >= 48) {
+      // Only emit live store updates while actively dragging (keeps click-to-seek glides zero-lag)
+      if (isScrubbingRef.current && now - scrubLastEmitTimeRef.current >= 80) {
         scrubLastEmitTimeRef.current = now;
         const nextTime = (next / 100) * duration;
-        window.setTimeout(() => setCurrentTime(nextTime), 0);
+        if (scrubPendingEmitRef.current !== null) {
+          window.clearTimeout(scrubPendingEmitRef.current);
+        }
+        scrubPendingEmitRef.current = window.setTimeout(() => {
+          scrubPendingEmitRef.current = null;
+          setCurrentTime(nextTime);
+        }, 0);
       }
 
       scrubRafRef.current = requestAnimationFrame(tick);
@@ -2759,39 +2800,61 @@ export const CenterViewport: React.FC = () => {
     const usableW = Math.max(1, rect.width);
     let ratio = Math.max(0, Math.min(1, (clientX - rect.left) / usableW));
 
-    // Subtle magnetic clip onto ruler markers (within 0.65% of any marker)
+    // Subtle magnetic clip onto ruler markers (within 0.78% of any marker)
     if (!disableClip) {
       const nearestTickIdx = Math.round(ratio * subdivisions);
       const tickRatio = nearestTickIdx / subdivisions;
-      if (Math.abs(ratio - tickRatio) < 0.0065) {
+      if (Math.abs(ratio - tickRatio) < 0.0078) {
         ratio = tickRatio;
       }
     }
 
     const nextPct = ratio * 100;
     const now = performance.now();
-    if (!flushImmediate && scrubLastMoveTimeRef.current > 0) {
-      const dt = Math.max(4, now - scrubLastMoveTimeRef.current);
-      const dxPct = Math.abs(nextPct - scrubTargetPctRef.current);
-      scrubSpeedPctPerMsRef.current = scrubSpeedPctPerMsRef.current * 0.5 + (dxPct / dt) * 0.5;
-    } else {
-      scrubSpeedPctPerMsRef.current = 0.4;
-      if (!isScrubbingRef.current && scrubRafRef.current === null) {
-        const curTime = useAppStore.getState().currentTime;
-        const curRatio = duration > 0 ? Math.max(0, Math.min(1, curTime / duration)) : 0;
-        scrubCurrentPctRef.current = curRatio * 100;
-      }
+    // Seed start position only when no glide animation is currently in flight
+    if (scrubRafRef.current === null) {
+      const curTime = useAppStore.getState().currentTime;
+      const curRatio = duration > 0 ? Math.max(0, Math.min(1, curTime / duration)) : 0;
+      scrubCurrentPctRef.current = curRatio * 100;
+      scrubVelocityPctPerSecRef.current = 0;
+    } else if (!flushImmediate && scrubLastMoveTimeRef.current > 0) {
+      const moveDtMs = Math.max(4, now - scrubLastMoveTimeRef.current);
+      const instantVel = ((nextPct - scrubTargetPctRef.current) / moveDtMs) * 1000;
+      const clampedVel = Math.max(-240, Math.min(240, instantVel));
+      scrubVelocityPctPerSecRef.current =
+        scrubVelocityPctPerSecRef.current * 0.45 + clampedVel * 0.55;
     }
-    scrubLastMoveTimeRef.current = now;
+
+    scrubCoastActiveRef.current = false;
+    if (!flushImmediate) {
+      scrubLastMoveTimeRef.current = now;
+    }
     scrubTargetPctRef.current = nextPct;
 
     if (flushImmediate) {
-      setCurrentTime(ratio * duration);
-      if (Math.abs(nextPct - scrubCurrentPctRef.current) >= 0.05) {
+      // Cancel any stale mid-drag emit
+      if (scrubPendingEmitRef.current !== null) {
+        window.clearTimeout(scrubPendingEmitRef.current);
+        scrubPendingEmitRef.current = null;
+      }
+      // Engage momentum ONLY on a quick flick (fresh velocity above threshold)
+      const isFreshFlick =
+        now - scrubLastMoveTimeRef.current <= 90 &&
+        Math.abs(scrubVelocityPctPerSecRef.current) >= 48;
+      if (isFreshFlick) {
+        scrubCoastActiveRef.current = true;
         startScrubSweep(false);
-      } else if (playheadDomRef.current) {
-        scrubCurrentPctRef.current = nextPct;
-        playheadDomRef.current.style.left = `${nextPct.toFixed(2)}%`;
+      } else {
+        scrubVelocityPctPerSecRef.current = 0;
+        if (Math.abs(nextPct - scrubCurrentPctRef.current) >= 0.04) {
+          startScrubSweep(false);
+        } else {
+          scrubCurrentPctRef.current = nextPct;
+          if (playheadDomRef.current) {
+            playheadDomRef.current.style.left = `${nextPct.toFixed(3)}%`;
+          }
+          setCurrentTime(ratio * duration);
+        }
       }
     } else {
       startScrubSweep(false);
@@ -2803,6 +2866,7 @@ export const CenterViewport: React.FC = () => {
     if (!isScrubbingTimeline) return;
     const onMove = (e: MouseEvent) => updateScrubFromClientX(e.clientX, e.shiftKey, false);
     const onUp = (e: MouseEvent) => {
+      isScrubbingRef.current = false;
       updateScrubFromClientX(e.clientX, e.shiftKey, true);
       setIsScrubbingTimeline(false);
     };
@@ -2811,19 +2875,35 @@ export const CenterViewport: React.FC = () => {
     return () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+    };
+  }, [isScrubbingTimeline, updateScrubFromClientX]);
+
+  // Clean up playhead glide & track momentum animations on unmount only
+  useEffect(() => {
+    return () => {
       if (scrubRafRef.current !== null) {
         cancelAnimationFrame(scrubRafRef.current);
         scrubRafRef.current = null;
       }
+      if (scrubPendingEmitRef.current !== null) {
+        window.clearTimeout(scrubPendingEmitRef.current);
+        scrubPendingEmitRef.current = null;
+      }
+      if (trackMomentumRafRef.current !== null) {
+        cancelAnimationFrame(trackMomentumRafRef.current);
+        trackMomentumRafRef.current = null;
+      }
+      trackMomentumFlushRef.current = null;
     };
-  }, [isScrubbingTimeline, updateScrubFromClientX]);
+  }, []);
 
-  // Magnetic Snapping for Track Bars onto Dynamic Ruler Markers, Playhead, and Track Edges
-  const snapTimeValue = useCallback((val: number, ignoreTrackId: string, disableSnap: boolean) => {
+  // Soft Magnetic Snapping: blends smoothly into snap targets (no hard teleport/frame skips)
+  // while locking exact on close proximity or release.
+  const snapTimeValue = useCallback((val: number, ignoreTrackId: string, disableSnap: boolean, hardSnap = false) => {
     const clamped = Math.max(0, Math.min(duration, val));
-    if (disableSnap) return Number(clamped.toFixed(2));
-    const stepTime = duration / subdivisions;
-    const threshold = Math.min(duration * 0.018, stepTime * 0.38);
+    if (disableSnap) return Number(clamped.toFixed(3));
+    const stepTime = duration / Math.max(1, subdivisions);
+    const threshold = Math.min(duration * 0.0108, stepTime * 0.168);
 
     const targets: number[] = [currentTime];
     for (const tick of rulerTicks) {
@@ -2836,75 +2916,264 @@ export const CenterViewport: React.FC = () => {
 
     let best = clamped;
     let bestDist = threshold;
+    let found = false;
     for (const target of targets) {
       const dist = Math.abs(clamped - target);
       if (dist <= bestDist) {
         bestDist = dist;
         best = target;
+        found = true;
       }
     }
-    return Number(best.toFixed(2));
+    if (!found) return Number(clamped.toFixed(3));
+
+    if (hardSnap || bestDist <= threshold * 0.35) {
+      return Number(best.toFixed(3));
+    }
+
+    // Smooth cubic magnetic handshake between 35%..100% of threshold radius (zero hard step)
+    const t = 1 - (bestDist - threshold * 0.35) / Math.max(1e-6, threshold * 0.65);
+    const pull = t * t * (3 - 2 * t) * 0.864;
+    return Number((clamped + (best - clamped) * pull).toFixed(3));
   }, [duration, subdivisions, currentTime, rulerTicks, animationTracks]);
 
-  // Track Bar Dragging, Resizing & Click-to-Close Toggle (rAF-coalesced to avoid excessive store mutations)
-  useEffect(() => {
+  const snapTimeValueRef = useRef(snapTimeValue);
+  snapTimeValueRef.current = snapTimeValue;
+  const durationRef = useRef(duration);
+  durationRef.current = duration;
+  const updateAnimationTrackRef = useRef(updateAnimationTrack);
+  updateAnimationTrackRef.current = updateAnimationTrack;
+  const setSelectedTrackIdRef = useRef(setSelectedTrackId);
+  setSelectedTrackIdRef.current = setSelectedTrackId;
+  const setIsDraggingSliderRef = useRef(setIsDraggingSlider);
+  setIsDraggingSliderRef.current = setIsDraggingSlider;
+
+  // Track Bar Dragging & Resizing — direct-DOM smooth interpolation (like SmoothSlider / playhead).
+  // Uses refs so store commits during drag NEVER tear down/reset the active drag animation.
+  useLayoutEffect(() => {
     if (!draggingTrackBar) return;
-    setIsDraggingSlider(true);
-    let pendingClientX = draggingTrackBar.startX;
-    let pendingShiftKey = false;
+    // If a previous track flick-coast is still running, finish/commit it immediately before starting new drag
+    if (trackMomentumRafRef.current !== null) {
+      cancelAnimationFrame(trackMomentumRafRef.current);
+      trackMomentumRafRef.current = null;
+      trackMomentumFlushRef.current?.();
+      trackMomentumFlushRef.current = null;
+    }
+    setIsDraggingSliderRef.current(true);
 
-    const applyDragUpdate = (clientX: number, shiftKey: boolean) => {
-      const el = timelineInnerRef.current;
-      if (!el) return;
-      const dx = clientX - draggingTrackBar.startX;
-      if (Math.abs(dx) > 3 && !draggingTrackBar.didMove) {
-        setDraggingTrackBar((prev) => (prev ? { ...prev, didMove: true } : null));
-      }
-      const rect = el.getBoundingClientRect();
-      const usableW = Math.max(1, rect.width);
-      const dt = (dx / usableW) * duration;
-      const minSpan = Math.max(0.1, Number((duration * 0.03).toFixed(2)));
+    const barId = draggingTrackBar.id;
+    let didMove = draggingTrackBar.didMove;
+    let targetStart = draggingTrackBar.origStart;
+    let targetEnd = draggingTrackBar.origEnd;
+    let displayStart = draggingTrackBar.origStart;
+    let displayEnd = draggingTrackBar.origEnd;
+    let lastFrameTime = 0;
+    let lastStoreCommit = 0;
+    let lastMoveTime = 0;
+    let lastMoveStart = draggingTrackBar.origStart;
+    let velSecPerSec = 0;
 
+    const writeBarDOM = (start: number, end: number) => {
+      const barEl = trackBarRefs.current.get(barId);
+      const dur = durationRef.current;
+      if (!barEl || dur <= 0) return;
+      const leftPct = Math.max(0, Math.min(100, (start / dur) * 100));
+      const widthPct = Math.max(2, Math.min(100 - leftPct, ((end - start) / dur) * 100));
+      barEl.style.left = `${leftPct.toFixed(3)}%`;
+      barEl.style.width = `${widthPct.toFixed(3)}%`;
+    };
+    writeBarDOM(displayStart, displayEnd);
+
+    const commitToStore = (start: number, end: number, force = false) => {
+      const now = performance.now();
+      if (!force && now - lastStoreCommit < 110) return;
+      lastStoreCommit = now;
       if (draggingTrackBar.mode === 'move') {
-        const len = draggingTrackBar.origEnd - draggingTrackBar.origStart;
-        let nextStart = Math.max(0, Math.min(duration - len, draggingTrackBar.origStart + dt));
-        nextStart = snapTimeValue(nextStart, draggingTrackBar.id, shiftKey);
-        nextStart = Math.max(0, Math.min(duration - len, nextStart));
-        updateAnimationTrack(draggingTrackBar.id, {
-          startTime: Number(nextStart.toFixed(2)),
-          endTime: Number((nextStart + len).toFixed(2))
+        updateAnimationTrackRef.current(barId, {
+          startTime: Number(start.toFixed(2)),
+          endTime: Number(end.toFixed(2))
         });
       } else if (draggingTrackBar.mode === 'start') {
-        const rawStart = Math.max(0, Math.min(draggingTrackBar.origEnd - minSpan, draggingTrackBar.origStart + dt));
-        const snappedStart = Math.max(0, Math.min(draggingTrackBar.origEnd - minSpan, snapTimeValue(rawStart, draggingTrackBar.id, shiftKey)));
-        updateAnimationTrack(draggingTrackBar.id, { startTime: snappedStart });
+        updateAnimationTrackRef.current(barId, { startTime: Number(start.toFixed(2)) });
       } else if (draggingTrackBar.mode === 'end') {
-        const rawEnd = Math.min(duration, Math.max(draggingTrackBar.origStart + minSpan, draggingTrackBar.origEnd + dt));
-        const snappedEnd = Math.min(duration, Math.max(draggingTrackBar.origStart + minSpan, snapTimeValue(rawEnd, draggingTrackBar.id, shiftKey)));
-        updateAnimationTrack(draggingTrackBar.id, { endTime: snappedEnd });
+        updateAnimationTrackRef.current(barId, { endTime: Number(end.toFixed(2)) });
       }
     };
 
-    const onMove = (e: MouseEvent) => {
-      pendingClientX = e.clientX;
-      pendingShiftKey = e.shiftKey;
-      if (trackDragRafRef.current === null) {
-        trackDragRafRef.current = requestAnimationFrame(() => {
-          trackDragRafRef.current = null;
-          applyDragUpdate(pendingClientX, pendingShiftKey);
-        });
+    const stepAnim = (now: number) => {
+      const dt = lastFrameTime
+        ? Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000))
+        : 1 / 60;
+      lastFrameTime = now;
+      const k = 1 - Math.exp(-dt * 28);
+
+      displayStart += (targetStart - displayStart) * k;
+      displayEnd += (targetEnd - displayEnd) * k;
+
+      const settled =
+        Math.abs(targetStart - displayStart) < 0.002 &&
+        Math.abs(targetEnd - displayEnd) < 0.002;
+      if (settled) {
+        displayStart = targetStart;
+        displayEnd = targetEnd;
       }
+
+      writeBarDOM(displayStart, displayEnd);
+      commitToStore(targetStart, targetEnd, false);
+
+      if (!settled) {
+        trackDragRafRef.current = requestAnimationFrame(stepAnim);
+      } else {
+        trackDragRafRef.current = null;
+        lastFrameTime = 0;
+      }
+    };
+
+    const kickAnim = () => {
+      if (trackDragRafRef.current === null) {
+        lastFrameTime = 0;
+        trackDragRafRef.current = requestAnimationFrame(stepAnim);
+      }
+    };
+
+    const updateTargetFromClientX = (clientX: number, shiftKey: boolean, hardSnap = false) => {
+      const el = timelineInnerRef.current;
+      const dur = durationRef.current;
+      if (!el || dur <= 0) return;
+      const dx = clientX - draggingTrackBar.startX;
+      if (Math.abs(dx) > 3 && !didMove) {
+        didMove = true;
+      }
+      const rect = el.getBoundingClientRect();
+      const usableW = Math.max(1, rect.width);
+      const dt = (dx / usableW) * dur;
+      const minSpan = Math.max(0.1, Number((dur * 0.03).toFixed(2)));
+      const snap = snapTimeValueRef.current;
+
+      if (draggingTrackBar.mode === 'move') {
+        const len = draggingTrackBar.origEnd - draggingTrackBar.origStart;
+        const rawStart = Math.max(0, Math.min(dur - len, draggingTrackBar.origStart + dt));
+        const rawEnd = rawStart + len;
+        // Let either start edge or end edge shake hands with the closest snap target
+        const snappedStart = snap(rawStart, barId, shiftKey, hardSnap);
+        const snappedEnd = snap(rawEnd, barId, shiftKey, hardSnap);
+        const dStart = Math.abs(snappedStart - rawStart);
+        const dEnd = Math.abs(snappedEnd - rawEnd);
+        let nextStart = rawStart;
+        if (dStart > 0 && (dEnd === 0 || dStart <= dEnd)) {
+          nextStart = snappedStart;
+        } else if (dEnd > 0) {
+          nextStart = snappedEnd - len;
+        }
+        nextStart = Math.max(0, Math.min(dur - len, nextStart));
+        targetStart = Number(nextStart.toFixed(3));
+        targetEnd = Number((nextStart + len).toFixed(3));
+      } else if (draggingTrackBar.mode === 'start') {
+        const rawStart = Math.max(0, Math.min(draggingTrackBar.origEnd - minSpan, draggingTrackBar.origStart + dt));
+        targetStart = Math.max(0, Math.min(draggingTrackBar.origEnd - minSpan, snap(rawStart, barId, shiftKey, hardSnap)));
+        targetEnd = draggingTrackBar.origEnd;
+      } else if (draggingTrackBar.mode === 'end') {
+        const rawEnd = Math.min(dur, Math.max(draggingTrackBar.origStart + minSpan, draggingTrackBar.origEnd + dt));
+        targetStart = draggingTrackBar.origStart;
+        targetEnd = Math.min(dur, Math.max(draggingTrackBar.origStart + minSpan, snap(rawEnd, barId, shiftKey, hardSnap)));
+      }
+      kickAnim();
+    };
+
+    const onMove = (e: MouseEvent) => {
+      const prevStart = targetStart;
+      updateTargetFromClientX(e.clientX, e.shiftKey, false);
+      const now = performance.now();
+      if (draggingTrackBar.mode === 'move' && lastMoveTime > 0) {
+        const dtMs = Math.max(4, now - lastMoveTime);
+        const instantVel = ((targetStart - lastMoveStart) / dtMs) * 1000;
+        const dur = durationRef.current || 1;
+        const clampedVel = Math.max(-dur * 2.2, Math.min(dur * 2.2, instantVel));
+        velSecPerSec = velSecPerSec * 0.45 + clampedVel * 0.55;
+      } else {
+        velSecPerSec = 0;
+      }
+      lastMoveTime = now;
+      lastMoveStart = targetStart;
+      void prevStart;
     };
 
     const onUp = (e: MouseEvent) => {
       if (trackDragRafRef.current !== null) {
         cancelAnimationFrame(trackDragRafRef.current);
         trackDragRafRef.current = null;
-        applyDragUpdate(e.clientX, e.shiftKey);
       }
-      const moved = Math.abs(e.clientX - draggingTrackBar.startX) > 3 || draggingTrackBar.didMove;
-      if (!moved && draggingTrackBar.mode === 'move' && draggingTrackBar.wasAlreadySelected) {
-        setSelectedTrackId(null);
+      const now = performance.now();
+      const dur = durationRef.current;
+      const len = draggingTrackBar.origEnd - draggingTrackBar.origStart;
+      const isQuickFlick =
+        draggingTrackBar.mode === 'move' &&
+        dur > 0 &&
+        now - lastMoveTime <= 90 &&
+        Math.abs(velSecPerSec) >= dur * 0.28;
+
+      if (isQuickFlick) {
+        let coastStart = displayStart;
+        let coastVel = velSecPerSec;
+        let lastCoastTime = 0;
+        const maxStart = Math.max(0, dur - len);
+        coastingTrackBarIdRef.current = barId;
+        const finalizeCoast = (snapAtEnd: boolean) => {
+          let finalStart = Math.max(0, Math.min(maxStart, coastStart));
+          if (snapAtEnd) {
+            const snap = snapTimeValueRef.current;
+            const sStart = snap(finalStart, barId, e.shiftKey, true);
+            const sEnd = snap(finalStart + len, barId, e.shiftKey, true);
+            const dStart = Math.abs(sStart - finalStart);
+            const dEnd = Math.abs(sEnd - (finalStart + len));
+            if (dStart > 0 && (dEnd === 0 || dStart <= dEnd)) finalStart = sStart;
+            else if (dEnd > 0) finalStart = sEnd - len;
+            finalStart = Math.max(0, Math.min(maxStart, finalStart));
+          }
+          const finalEnd = finalStart + len;
+          coastingTrackBarIdRef.current = null;
+          writeBarDOM(finalStart, finalEnd);
+          updateAnimationTrackRef.current(barId, {
+            startTime: Number(finalStart.toFixed(2)),
+            endTime: Number(finalEnd.toFixed(2))
+          });
+          trackMomentumFlushRef.current = null;
+        };
+        trackMomentumFlushRef.current = () => finalizeCoast(false);
+
+        const coastTick = (tNow: number) => {
+          const dtSec = lastCoastTime
+            ? Math.min(0.05, Math.max(0.001, (tNow - lastCoastTime) / 1000))
+            : 1 / 60;
+          lastCoastTime = tNow;
+          coastStart += coastVel * dtSec;
+          coastVel *= Math.exp(-dtSec * 7.5);
+          if (coastStart <= 0 || coastStart >= maxStart) {
+            coastStart = Math.max(0, Math.min(maxStart, coastStart));
+            coastVel = 0;
+          }
+          writeBarDOM(coastStart, coastStart + len);
+          if (Math.abs(coastVel) < dur * 0.015) {
+            trackMomentumRafRef.current = null;
+            finalizeCoast(true);
+            return;
+          }
+          trackMomentumRafRef.current = requestAnimationFrame(coastTick);
+        };
+        trackMomentumRafRef.current = requestAnimationFrame(coastTick);
+      } else {
+        updateTargetFromClientX(e.clientX, e.shiftKey, true);
+        if (trackDragRafRef.current !== null) {
+          cancelAnimationFrame(trackDragRafRef.current);
+          trackDragRafRef.current = null;
+        }
+        writeBarDOM(targetStart, targetEnd);
+        const moved = Math.abs(e.clientX - draggingTrackBar.startX) > 3 || didMove;
+        if (moved) {
+          commitToStore(targetStart, targetEnd, true);
+        } else if (draggingTrackBar.mode === 'move' && draggingTrackBar.wasAlreadySelected) {
+          setSelectedTrackIdRef.current(null);
+        }
       }
       setDraggingTrackBar(null);
     };
@@ -2912,7 +3181,7 @@ export const CenterViewport: React.FC = () => {
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
     return () => {
-      setIsDraggingSlider(false);
+      setIsDraggingSliderRef.current(false);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       if (trackDragRafRef.current !== null) {
@@ -2920,7 +3189,7 @@ export const CenterViewport: React.FC = () => {
         trackDragRafRef.current = null;
       }
     };
-  }, [draggingTrackBar, duration, snapTimeValue, updateAnimationTrack, setSelectedTrackId, setIsDraggingSlider]);
+  }, [draggingTrackBar]);
 
   const selectedTrack = animationTracks.find((t) => t.id === selectedTrackId) || null;
   const playheadPercent = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
@@ -3587,11 +3856,16 @@ export const CenterViewport: React.FC = () => {
                       return (
                         <div key={track.id} className="df-track-lane">
                           <div
-                            className={`df-track-bar ${isSelected ? 'selected' : ''}`}
-                            style={{
-                              left: `${leftPct}%`,
-                              width: `${widthPct}%`
+                            ref={(el) => {
+                              if (el) trackBarRefs.current.set(track.id, el);
+                              else trackBarRefs.current.delete(track.id);
                             }}
+                            className={`df-track-bar ${isSelected ? 'selected' : ''}${draggingTrackBar?.id === track.id ? ' is-dragging' : ''}`}
+                            style={
+                              draggingTrackBar?.id === track.id || coastingTrackBarIdRef.current === track.id
+                                ? { willChange: 'left, width' }
+                                : { left: `${leftPct}%`, width: `${widthPct}%` }
+                            }
                             onContextMenu={(e) => {
                               if (e.button === 0 && !e.ctrlKey) {
                                 e.preventDefault();

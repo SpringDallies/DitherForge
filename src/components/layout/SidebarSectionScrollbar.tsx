@@ -75,6 +75,9 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
   const targetLabelPctRef = useRef(0);
   const displayLabelPctRef = useRef(0);
   const snappedRungRef = useRef<number | null>(null);
+  const dialVelPctPerSecRef = useRef(0);
+  const dialLastMoveTimeRef = useRef(0);
+  const dialLastPctRef = useRef(0);
 
   const curWidthsRef = useRef<Float32Array>(new Float32Array(RUNG_COUNT).fill(5));
   const curOpacitiesRef = useRef<Float32Array>(new Float32Array(RUNG_COUNT).fill(0.2));
@@ -240,8 +243,13 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
   const syncProgressFromDOM = useCallback(() => {
     const wrapper = scrollWrapperRef.current;
     if (!wrapper) return;
-    const maxScroll = Math.max(1, wrapper.scrollHeight - wrapper.clientHeight);
-    targetProgressRef.current = Math.max(0, Math.min(1, wrapper.scrollTop / maxScroll));
+    const maxScroll = Math.max(0, wrapper.scrollHeight - wrapper.clientHeight);
+    const stage = wrapper.parentElement;
+    if (stage && stage.classList.contains('sidebar-scroll-stage')) {
+      stage.toggleAttribute('data-edge-top', wrapper.scrollTop > 1);
+      stage.toggleAttribute('data-edge-bottom', maxScroll > 1 && wrapper.scrollTop < maxScroll - 1);
+    }
+    targetProgressRef.current = maxScroll > 0 ? Math.max(0, Math.min(1, wrapper.scrollTop / maxScroll)) : 0;
     if (visibleRef.current || isDraggingRef.current) {
       kickAnimLoop();
       // Keep the dial alive while actively scrolling if it was already revealed by hover (never reveal from hidden)
@@ -263,6 +271,12 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
     const maxScroll = Math.max(0, scrollH - clientH);
     const overflows = maxScroll > 8;
     setIsOverflowing(overflows);
+
+    const stage = wrapper.parentElement;
+    if (stage && stage.classList.contains('sidebar-scroll-stage')) {
+      stage.toggleAttribute('data-edge-top', overflows && wrapper.scrollTop > 1);
+      stage.toggleAttribute('data-edge-bottom', overflows && wrapper.scrollTop < maxScroll - 1);
+    }
 
     if (!overflows) {
       sectionsRef.current = [];
@@ -321,11 +335,27 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
     });
   }, [measureSections]);
 
+  const boundWrapperRef = useRef<HTMLDivElement | null>(null);
+  const boundContentRef = useRef<HTMLDivElement | null>(null);
+  const [domNonce, setDomNonce] = useState(0);
+
+  // Re-attach scroll/wheel listeners and observers if the DOM nodes are swapped (e.g., HMR)
+  useEffect(() => {
+    if (
+      (boundWrapperRef.current && scrollWrapperRef.current !== boundWrapperRef.current) ||
+      (boundContentRef.current && scrollContentRef.current !== boundContentRef.current)
+    ) {
+      setDomNonce((n) => n + 1);
+    }
+  });
+
   // Keep needle synced when scrolling (but NEVER reveal the wheel on scroll)
   useEffect(() => {
     const wrapper = scrollWrapperRef.current;
     const content = scrollContentRef.current;
     if (!wrapper || !content) return;
+    boundWrapperRef.current = wrapper;
+    boundContentRef.current = content;
 
     measureSections();
 
@@ -356,8 +386,10 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
         window.cancelAnimationFrame(measureRafRef.current);
         measureRafRef.current = null;
       }
+      boundWrapperRef.current = null;
+      boundContentRef.current = null;
     };
-  }, [scrollWrapperRef, scrollContentRef, measureSections, scheduleMeasure, syncProgressFromDOM, scheduleHide, stopAnimLoop]);
+  }, [scrollWrapperRef, scrollContentRef, measureSections, scheduleMeasure, syncProgressFromDOM, scheduleHide, stopAnimLoop, domNonce]);
 
   useEffect(() => {
     if (visible || isDragging) {
@@ -508,6 +540,17 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
       if (maxScroll <= 0) return;
 
       const pointerPct = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100));
+      const now = performance.now();
+      if (dialLastMoveTimeRef.current > 0) {
+        const dtMs = Math.max(4, now - dialLastMoveTimeRef.current);
+        const instantVel = ((pointerPct - dialLastPctRef.current) / dtMs) * 1000;
+        const clampedVel = Math.max(-320, Math.min(320, instantVel));
+        dialVelPctPerSecRef.current = dialVelPctPerSecRef.current * 0.45 + clampedVel * 0.55;
+      } else {
+        dialVelPctPerSecRef.current = 0;
+      }
+      dialLastMoveTimeRef.current = now;
+      dialLastPctRef.current = pointerPct;
       if (targetHoverPctRef.current === null) {
         displayHoverPctRef.current = pointerPct;
       }
@@ -553,6 +596,23 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
     if (!isDragging) return;
     const onMove = (e: PointerEvent) => applyDialAtY(e.clientY);
     const onUp = () => {
+      const now = performance.now();
+      const wrapper = scrollWrapperRef.current;
+      const isQuickFlick =
+        wrapper &&
+        now - dialLastMoveTimeRef.current <= 90 &&
+        Math.abs(dialVelPctPerSecRef.current) >= 55;
+      if (isQuickFlick && wrapper) {
+        const maxScroll = Math.max(0, wrapper.scrollHeight - wrapper.clientHeight);
+        if (maxScroll > 0) {
+          const throwPct = Math.max(-28, Math.min(28, dialVelPctPerSecRef.current * 0.14));
+          const destPct = Math.max(0, Math.min(100, targetProgressRef.current * 100 + throwPct));
+          targetProgressRef.current = destPct / 100;
+          scrollTo((destPct / 100) * maxScroll, 0.12);
+        }
+      }
+      dialVelPctPerSecRef.current = 0;
+      dialLastMoveTimeRef.current = 0;
       snappedRungRef.current = null;
       setIsDragging(false);
       setIsSnapped(false);

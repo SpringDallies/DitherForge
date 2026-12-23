@@ -1181,6 +1181,16 @@ function createThrottledProgress(
   ) => void
 ) {
   let lastEmitMs = 0;
+  let maxFrameSeen = 0;
+  let lockedPhase: ExportProgressPhase = 'decoding';
+  let ditheringDone = false;
+
+  const phaseRank: Record<ExportProgressPhase, number> = {
+    decoding: 0,
+    dithering: 1,
+    encoding: 2,
+  };
+
   return (
     phase: ExportProgressPhase,
     frameIndex: number,
@@ -1188,11 +1198,32 @@ function createThrottledProgress(
     force = false
   ) => {
     if (!onProgress) return;
+
+    // Never flicker phase or frame count backwards during interleaved parallel dither/encode batches.
+    // Stay in 'dithering' while frames are still being dithered; advance to 'encoding' once dithering
+    // reaches totalFrames (or when forced at finalization).
+    if (phase === 'dithering' && frameIndex >= totalFrames) {
+      ditheringDone = true;
+    }
+
+    let effectivePhase = phase;
+    if (phase === 'encoding' && !ditheringDone && !(force && frameIndex >= totalFrames)) {
+      effectivePhase = lockedPhase === 'decoding' ? 'dithering' : lockedPhase;
+    }
+    if (phaseRank[effectivePhase] < phaseRank[lockedPhase]) {
+      effectivePhase = lockedPhase;
+    } else {
+      lockedPhase = effectivePhase;
+    }
+
+    const safeFrame = Math.min(totalFrames, Math.max(maxFrameSeen, frameIndex));
+    maxFrameSeen = safeFrame;
+
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (force || frameIndex >= totalFrames || now - lastEmitMs >= 66) {
+    if (force || safeFrame >= totalFrames || now - lastEmitMs >= 66) {
       lastEmitMs = now;
-      const pct = totalFrames > 0 ? Math.min(1, frameIndex / totalFrames) : 1;
-      onProgress(pct, frameIndex, totalFrames, phase);
+      const pct = totalFrames > 0 ? Math.min(1, safeFrame / totalFrames) : 1;
+      onProgress(pct, safeFrame, totalFrames, effectivePhase);
     }
   };
 }

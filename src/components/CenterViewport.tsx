@@ -8,6 +8,7 @@ import {
   getDynamicStyleAnimatableProps
 } from '../state/useAppStore';
 import { Dropdown } from './common/Dropdown';
+import { Tooltip } from './common/Tooltip';
 import { TerminalWindow } from './common/TerminalWindow';
 import { LoadingScreen } from './common/LoadingScreen';
 import { getStoredSettings, DitherForgeSettings } from './dialogs/SettingsDialog';
@@ -453,7 +454,20 @@ export const CenterViewport: React.FC = () => {
     return () => window.removeEventListener('ditherforge_settings_changed', syncSkin);
   }, []);
 
-  const [timelineBodyHeight, setTimelineBodyHeight] = useState<number>(160);
+  const getMaxTimelineHeight = () =>
+    typeof window !== 'undefined'
+      ? Math.max(220, Math.min(520, Math.round(window.innerHeight * 0.65)))
+      : 420;
+
+  const [timelineBodyHeight, setTimelineBodyHeight] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('ditherforge_timeline_height'));
+      if (Number.isFinite(saved) && saved >= 96) {
+        return Math.min(getMaxTimelineHeight(), Math.round(saved));
+      }
+    } catch {}
+    return 184;
+  });
   const [editorSize, setEditorSize] = useState<{ width: number; height: number | null }>({ width: 280, height: null });
 
   const handleTimelineResizeMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
@@ -462,15 +476,26 @@ export const CenterViewport: React.FC = () => {
     e.stopPropagation();
     const startY = e.clientY;
     const startHeight = timelineBodyHeight;
+    let latestHeight = startHeight;
+    const maxHeight = getMaxTimelineHeight();
     document.body.style.cursor = 'ns-resize';
+    timelineGroupRef.current?.setAttribute('data-resizing', 'true');
 
     const onMouseMove = (moveEvent: MouseEvent) => {
-      const next = Math.max(96, Math.min(420, Math.round(startHeight + (startY - moveEvent.clientY))));
-      setTimelineBodyHeight(next);
+      const next = Math.max(96, Math.min(maxHeight, Math.round(startHeight + (startY - moveEvent.clientY))));
+      latestHeight = next;
+      const val = `${next}px`;
+      timelineGroupRef.current?.style.setProperty('--df-timeline-body-h', val);
+      containerRef.current?.style.setProperty('--df-timeline-body-h', val);
     };
 
     const onMouseUp = () => {
       document.body.style.cursor = '';
+      timelineGroupRef.current?.removeAttribute('data-resizing');
+      setTimelineBodyHeight(latestHeight);
+      try {
+        localStorage.setItem('ditherforge_timeline_height', String(latestHeight));
+      } catch {}
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
     };
@@ -606,6 +631,18 @@ export const CenterViewport: React.FC = () => {
     lastTime: number;
   } | null>(null);
 
+  const getIsLinuxTauri = () => {
+    if (typeof document === 'undefined') return false;
+    const root = document.documentElement;
+    if (root.getAttribute('data-platform') === 'linux' && root.getAttribute('data-runtime') === 'tauri') {
+      return true;
+    }
+    const w = window as any;
+    const isTauriEnv = Boolean(w.isTauri || w.__TAURI_INTERNALS__ || w.__TAURI__);
+    const isLinuxEnv = /linux/i.test(navigator.platform || navigator.userAgent || '');
+    return isTauriEnv && isLinuxEnv;
+  };
+  const cssZoomPctRef = useRef<number>(100);
   const isWheelZoomingRef = useRef(false);
 
   const cancelSmoothZoom = useCallback(() => {
@@ -632,6 +669,29 @@ export const CenterViewport: React.FC = () => {
       panRef.current = { x: panX, y: panY };
     }
   }, [panX, panY]);
+
+  const isLinuxTauriSettledPixelated =
+    !isWheelZooming &&
+    zoom > 100 &&
+    resolvedCanvasStyle.imageRendering === 'pixelated' &&
+    Boolean(sourceImageData) &&
+    getIsLinuxTauri();
+  const cssZoomPct = isLinuxTauriSettledPixelated && sourceImageData
+    ? Math.min(
+        zoom,
+        Math.max(100, Math.floor((8192 / Math.max(sourceImageData.width, sourceImageData.height, 1)) * 100))
+      )
+    : 100;
+  cssZoomPctRef.current = cssZoomPct;
+  const stageScale = zoom / cssZoomPct;
+
+  // Keep imperative DOM transform strictly synced with React's vDOM & baked CSS canvas scale
+  // (React skips overwriting style.transform when vDOM string didn't change after imperative rAF writes).
+  useLayoutEffect(() => {
+    if (stageRef.current && !smoothZoomRef.current && !isDraggingRef.current) {
+      stageRef.current.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${stageScale})`;
+    }
+  }, [panX, panY, stageScale, cssZoomPct, sourceImageData]);
 
   const isElementUI = useCallback((el: Element | null): boolean => {
     if (!el) return false;
@@ -1258,8 +1318,9 @@ export const CenterViewport: React.FC = () => {
       rafIdRef.current = requestAnimationFrame(() => {
         if (stageRef.current) {
           const currentZoom = useAppStore.getState().zoom;
-          stageRef.current.style.transform = 
-            `translate3d(${panRef.current.x}px, ${panRef.current.y}px, 0) scale(${currentZoom / 100})`;
+          const basePct = cssZoomPctRef.current || 100;
+          stageRef.current.style.transform =
+            `translate3d(${panRef.current.x}px, ${panRef.current.y}px, 0) scale(${currentZoom / basePct})`;
         }
         rafIdRef.current = null;
       });
@@ -1307,7 +1368,8 @@ export const CenterViewport: React.FC = () => {
 
       const applyStageTransform = (px: number, py: number, z: number) => {
         if (stageRef.current) {
-          stageRef.current.style.transform = `translate3d(${px}px, ${py}px, 0) scale(${z / 100})`;
+          const basePct = cssZoomPctRef.current || 100;
+          stageRef.current.style.transform = `translate3d(${px}px, ${py}px, 0) scale(${z / basePct})`;
         }
       };
 
@@ -1511,7 +1573,8 @@ export const CenterViewport: React.FC = () => {
 
           if (done) {
             if (stageRef.current) {
-              stageRef.current.style.transform = `translate3d(${s.targetPanX}px, ${s.targetPanY}px, 0) scale(${s.targetZoom / 100})`;
+              const basePct = cssZoomPctRef.current || 100;
+              stageRef.current.style.transform = `translate3d(${s.targetPanX}px, ${s.targetPanY}px, 0) scale(${s.targetZoom / basePct})`;
             }
             panRef.current = { x: s.targetPanX, y: s.targetPanY };
             smoothZoomRef.current = null;
@@ -1523,7 +1586,8 @@ export const CenterViewport: React.FC = () => {
           }
 
           if (stageRef.current) {
-            stageRef.current.style.transform = `translate3d(${s.curPanX}px, ${s.curPanY}px, 0) scale(${s.curZoom / 100})`;
+            const basePct = cssZoomPctRef.current || 100;
+            stageRef.current.style.transform = `translate3d(${s.curPanX}px, ${s.curPanY}px, 0) scale(${s.curZoom / basePct})`;
           }
           s.rafId = requestAnimationFrame(stepSmoothZoom);
         };
@@ -1656,6 +1720,9 @@ export const CenterViewport: React.FC = () => {
     if (showSlowDitherAnvilRef.current) {
       showSlowDitherAnvilRef.current = false;
       setShowSlowDitherAnvil(false);
+      if (useAppStore.getState().appActivity.kind === 'dithering') {
+        useAppStore.getState().setAppActivity({ kind: 'idle' });
+      }
     }
   }, []);
 
@@ -1682,6 +1749,7 @@ export const CenterViewport: React.FC = () => {
       showSlowDitherAnvilRef.current = true;
       anvilShownAtRef.current = performance.now();
       setShowSlowDitherAnvil(true);
+      useAppStore.getState().setAppActivity({ kind: 'dithering', label: 'Dithering…' });
     }
   }, [hideAnvilImmediate]);
 
@@ -1715,11 +1783,17 @@ export const CenterViewport: React.FC = () => {
       }
       showSlowDitherAnvilRef.current = false;
       setShowSlowDitherAnvil(false);
+      if (useAppStore.getState().appActivity.kind === 'dithering') {
+        useAppStore.getState().setAppActivity({ kind: 'idle' });
+      }
     } else if (anvilHideTimerRef.current === null) {
       anvilHideTimerRef.current = window.setTimeout(() => {
         anvilHideTimerRef.current = null;
         showSlowDitherAnvilRef.current = false;
         setShowSlowDitherAnvil(false);
+        if (useAppStore.getState().appActivity.kind === 'dithering') {
+          useAppStore.getState().setAppActivity({ kind: 'idle' });
+        }
       }, remainingDwell);
     }
   }, [hideAnvilImmediate, isRenderActiveOrQueued]);
@@ -3278,7 +3352,7 @@ export const CenterViewport: React.FC = () => {
         data-df-panel="canvas-area"
         style={{
           cursor: isDraggingSplitter ? 'ew-resize' : 'default',
-          ...(uiSkin === 'terminal' ? { '--df-timeline-body-h': `${timelineBodyHeight}px` } : {})
+          '--df-timeline-body-h': `${timelineBodyHeight}px`
         } as React.CSSProperties}
         onPointerDown={handleViewportPointerDown}
         onPointerMove={handleViewportPointerMove}
@@ -3312,7 +3386,11 @@ export const CenterViewport: React.FC = () => {
               <span className="format-tag">WebM</span>
             </div>
           </div>
-        ) : (
+        ) : (() => {
+          const dispW = sourceImageData ? Math.round((sourceImageData.width * cssZoomPct) / 100) : undefined;
+          const dispH = sourceImageData ? Math.round((sourceImageData.height * cssZoomPct) / 100) : undefined;
+          const isLinuxTauriNow = getIsLinuxTauri();
+          return (
           <div
             ref={stageRef}
             className={`canvas-unframed-stage ${isSmoothDownscale ? 'smooth-downscale' : ''}`}
@@ -3321,10 +3399,10 @@ export const CenterViewport: React.FC = () => {
             style={{
               position: 'relative',
               display: 'inline-block',
-              transform: `translate3d(${panX}px, ${panY}px, 0) scale(${zoom / 100})`,
+              transform: `translate3d(${panX}px, ${panY}px, 0) scale(${stageScale})`,
               transformOrigin: 'center center',
               transition: isWheelZooming && viewportZoomMode !== 'smooth' ? 'transform 0.05s ease-out' : 'none',
-              willChange: 'transform',
+              willChange: isWheelZooming || !isLinuxTauriNow ? 'transform' : 'auto',
               userSelect: 'none'
             }}
           >
@@ -3336,8 +3414,8 @@ export const CenterViewport: React.FC = () => {
               onDragStart={(e) => e.preventDefault()}
               style={{
                 display: 'block',
-                width: sourceImageData ? `${sourceImageData.width}px` : undefined,
-                height: sourceImageData ? `${sourceImageData.height}px` : undefined,
+                width: dispW !== undefined ? `${dispW}px` : undefined,
+                height: dispH !== undefined ? `${dispH}px` : undefined,
                 imageRendering: resolvedCanvasStyle.imageRendering,
               }}
             />
@@ -3352,7 +3430,7 @@ export const CenterViewport: React.FC = () => {
                 <div
                   className="compare-badge dithered before"
                   style={{
-                    '--compare-badge-scale': 100 / Math.max(50, zoom)
+                    '--compare-badge-scale': cssZoomPct / Math.max(50, zoom)
                   } as React.CSSProperties}
                 >
                   Dithered
@@ -3360,7 +3438,7 @@ export const CenterViewport: React.FC = () => {
                 <div
                   className="compare-badge original after"
                   style={{
-                    '--compare-badge-scale': 100 / Math.max(50, zoom)
+                    '--compare-badge-scale': cssZoomPct / Math.max(50, zoom)
                   } as React.CSSProperties}
                 >
                   Original
@@ -3369,7 +3447,7 @@ export const CenterViewport: React.FC = () => {
                   className={`split-divider-overlay ${isDraggingSplitter ? 'dragging' : ''}`}
                   style={{
                     left: `${splitRatio * 100}%`,
-                    '--split-handle-scale': 100 / Math.max(50, Math.min(200, zoom))
+                    '--split-handle-scale': cssZoomPct / Math.max(50, zoom)
                   } as React.CSSProperties}
                   onMouseDown={(e) => { e.stopPropagation(); setIsDraggingSplitter(true); }}
                 >
@@ -3405,7 +3483,8 @@ export const CenterViewport: React.FC = () => {
               </>
             )}
           </div>
-        )}
+          );
+        })()}
       </div>
 
       {/* 2. Create Animation Popup — Shown FIRST on switching to Animation mode BEFORE the timeline appears */}
@@ -3539,7 +3618,7 @@ export const CenterViewport: React.FC = () => {
             className="df-floating-timeline-group"
             style={{
               '--df-sidebar-offset': `${sidebarWidth + 28}px`,
-              ...(uiSkin === 'terminal' ? { '--df-timeline-body-h': `${timelineBodyHeight}px` } : {})
+              '--df-timeline-body-h': `${timelineBodyHeight}px`
             } as React.CSSProperties}
             onClick={(e) => e.stopPropagation()}
           >
@@ -3587,24 +3666,26 @@ export const CenterViewport: React.FC = () => {
                       {formatTimecode(selectedTrack.startTime)}–{formatTimecode(selectedTrack.endTime)}
                     </span>
                     <div className="df-editor-header-actions">
+                      <Tooltip text="Delete track (Del)" side="bottom">
                       <button
                         type="button"
                         className="df-editor-header-btn df-editor-delete-icon-btn"
                         aria-label="Delete track"
-                        title="Delete track (Del)"
                         onClick={() => removeAnimationTrack(selectedTrack.id)}
                       >
                         <Trash2 size={13} />
                       </button>
+                      </Tooltip>
+                      <Tooltip text="Close" side="bottom">
                       <button
                         type="button"
                         className="df-editor-header-btn tool-icon-btn"
                         aria-label="Close track editor"
-                        title="Close"
                         onClick={() => setSelectedTrackId(null)}
                       >
                         <X size={14} />
                       </button>
+                      </Tooltip>
                     </div>
                   </div>
                 )}
@@ -3747,62 +3828,69 @@ export const CenterViewport: React.FC = () => {
             {uiSkin === 'terminal' && (
               <div
                 className="df-timeline-resize-handle"
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Drag to resize timeline"
                 onMouseDown={handleTimelineResizeMouseDown}
-                title="Drag to resize timeline"
               />
             )}
 
             <div className="df-timeline-top-row">
               <div className="df-playback-left-cluster">
                 <div className="df-playback-pill">
+                  <Tooltip text="Click to configure FPS & Duration" side="top">
                   <span
                     className="df-timecode-readout"
                     onClick={() => setIsCreateAnimationPopupOpen(true)}
-                    title="Click to configure FPS & Duration"
                     style={{ cursor: 'pointer' }}
                   >
                     <span ref={timecodeCurrentRef} className="df-timecode-current">{formatTimecode(currentTime)}</span>
                     <span className="df-timecode-max"> / {formatTimecode(duration)}</span>
                     {uiSkin === 'terminal' && <span className="df-timecode-fps">{fps}fps</span>}
                   </span>
+                  </Tooltip>
                   <div className="df-transport-cluster">
+                    <Tooltip text="Previous Frame (Left Arrow / J, Shift+Left: -1s)" side="top">
                     <button
                       type="button"
                       className="df-transport-btn"
                       onClick={() => stepFrame(-1)}
-                      title="Previous Frame (Left Arrow / J, Shift+Left: -1s)"
                       aria-label="Previous Frame"
                     >
                       <SkipBack size={16} fill="currentColor" />
                     </button>
+                    </Tooltip>
+                    <Tooltip text={isPlaying ? 'Pause (Space / K)' : 'Play (Space / K)'} side="top">
                     <button
                       type="button"
                       className="df-transport-btn play-btn"
                       onClick={togglePlay}
-                      title={isPlaying ? 'Pause (Space / K)' : 'Play (Space / K)'}
                       aria-label={isPlaying ? 'Pause' : 'Play'}
                     >
                       {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
                     </button>
+                    </Tooltip>
+                    <Tooltip text="Next Frame (Right Arrow / L, Shift+Right: +1s)" side="top">
                     <button
                       type="button"
                       className="df-transport-btn"
                       onClick={() => stepFrame(1)}
-                      title="Next Frame (Right Arrow / L, Shift+Right: +1s)"
                       aria-label="Next Frame"
                     >
                       <SkipForward size={16} fill="currentColor" />
                     </button>
+                    </Tooltip>
                     <div className="df-speed-control-wrap" ref={speedMenuRef}>
+                      <Tooltip text="Playback Speed" side="top">
                       <button
                         type="button"
                         className={`df-transport-btn df-speed-btn ${playbackSpeed !== 1 ? 'speed-active' : ''}`}
                         onClick={() => setIsSpeedMenuOpen((prev) => !prev)}
-                        title="Playback Speed"
                         aria-label={`Playback Speed: ${playbackSpeed}x`}
                       >
                         <span className="df-speed-val-text">{playbackSpeed}x</span>
                       </button>
+                      </Tooltip>
                       {isSpeedMenuOpen && (
                         <div className="df-speed-popover" role="menu">
                           {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4].map((spd) => (
@@ -3823,15 +3911,16 @@ export const CenterViewport: React.FC = () => {
                     </div>
                   </div>
                 </div>
+                <Tooltip text="Add animated property track (T)" side="top">
                 <button
                   type="button"
                   className="df-playback-plus-btn"
                   onClick={() => addAnimationTrack()}
-                  title="Add animated property track (T)"
                   aria-label="Add animated property track"
                 >
                   <Plus size={18} strokeWidth={2.4} />
                 </button>
+                </Tooltip>
               </div>
             </div>
 
@@ -3840,6 +3929,7 @@ export const CenterViewport: React.FC = () => {
               className="df-timeline-body-card"
               onMouseDown={(e) => {
                 if (e.button !== 0) return;
+                if ((e.target as HTMLElement).closest('.df-timeline-body-resize-handle')) return;
                 if (!(e.target as HTMLElement).closest('.df-track-bar')) {
                   isScrubbingRef.current = true;
                   setIsScrubbingTimeline(true);
@@ -3847,6 +3937,19 @@ export const CenterViewport: React.FC = () => {
                 }
               }}
             >
+              {uiSkin !== 'terminal' && (
+                <div
+                  className="df-timeline-body-resize-handle"
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label="Drag to resize timeline"
+                  onMouseDown={handleTimelineResizeMouseDown}
+                  onDoubleClick={() => {
+                    setTimelineBodyHeight(184);
+                    try { localStorage.setItem('ditherforge_timeline_height', '184'); } catch {}
+                  }}
+                />
+              )}
               <div className="df-timeline-fullspan-row">
                 <span className="df-ruler-time-edge start">{formatTimecode(0)}</span>
 

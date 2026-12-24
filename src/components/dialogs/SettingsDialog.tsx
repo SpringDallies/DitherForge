@@ -169,15 +169,35 @@ export function applyPerformanceSettings(settings: DitherForgeSettings): void {
   const h2 = edgeSize;
   const p1 = Math.round(edgeHardness * 54); // capped so there is always a smooth feather tail
   const p2 = Math.round(edgeHardness * 38);
+  const b1Blur = `${edgeBlur.toFixed(2)}px`;
+  const b2Blur = `${(edgeBlur * Math.pow(0.48, falloffExp)).toFixed(2)}px`;
   const rs = document.documentElement.style;
   rs.setProperty('--scroll-edge-blur', `${edgeBlur}px`);
   rs.setProperty('--scroll-edge-size', `${edgeSize}px`);
   rs.setProperty('--scroll-edge-b1-h', `${h1.toFixed(1)}px`);
   rs.setProperty('--scroll-edge-b2-h', `${h2.toFixed(1)}px`);
-  rs.setProperty('--scroll-edge-b1-blur', `${edgeBlur.toFixed(2)}px`);
-  rs.setProperty('--scroll-edge-b2-blur', `${(edgeBlur * Math.pow(0.48, falloffExp)).toFixed(2)}px`);
+  rs.setProperty('--scroll-edge-b1-blur', b1Blur);
+  rs.setProperty('--scroll-edge-b2-blur', b2Blur);
   rs.setProperty('--scroll-edge-b1-hold', `${p1}%`);
   rs.setProperty('--scroll-edge-b2-hold', `${p2}%`);
+  // WebKitGTK Bug #289800: -webkit-backdrop-filter can ignore CSS variables.
+  // Mirror resolved literal px values onto mounted blur bands directly.
+  if (typeof document !== 'undefined') {
+    const syncBand = (selector: string, height: string, blur: string, dir: string, hold: number) => {
+      document.querySelectorAll<HTMLElement>(selector).forEach((el) => {
+        el.style.height = height;
+        el.style.backdropFilter = `blur(${blur})`;
+        (el.style as any).webkitBackdropFilter = `blur(${blur})`;
+        const mask = `linear-gradient(${dir}, #000 0%, #000 ${hold}%, transparent 100%)`;
+        el.style.maskImage = mask;
+        (el.style as any).webkitMaskImage = mask;
+      });
+    };
+    syncBand('.sidebar-scroll-blur-band.top.b1', `${h1.toFixed(1)}px`, b1Blur, 'to bottom', p1);
+    syncBand('.sidebar-scroll-blur-band.top.b2', `${h2.toFixed(1)}px`, b2Blur, 'to bottom', p2);
+    syncBand('.sidebar-scroll-blur-band.bottom.b1', `${h1.toFixed(1)}px`, b1Blur, 'to top', p1);
+    syncBand('.sidebar-scroll-blur-band.bottom.b2', `${h2.toFixed(1)}px`, b2Blur, 'to top', p2);
+  }
   document.documentElement.setAttribute('data-slider-holder', settings.sliderHolder !== false ? 'true' : 'false');
   document.documentElement.setAttribute('data-ui-skin', settings.uiSkin || 'default');
 

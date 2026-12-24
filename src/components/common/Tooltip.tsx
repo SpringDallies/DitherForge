@@ -124,7 +124,9 @@ export const Tooltip: React.FC<TooltipProps> = ({
       chosenSide = 'left';
     }
 
-    setCurrentSide(chosenSide);
+    if (chosenSide !== currentSide) {
+      setCurrentSide(chosenSide);
+    }
 
     let top = 0;
     let left = 0;

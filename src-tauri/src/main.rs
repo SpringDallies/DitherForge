@@ -809,6 +809,17 @@ fn main() {
     }
 
     tauri::Builder::default()
+        .setup(|_app| {
+            // Keep native OS titlebar on macOS; Windows & Linux use the custom frameless AppTitleBar
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::Manager;
+                if let Some(win) = _app.get_webview_window("main") {
+                    let _ = win.set_decorations(true);
+                }
+            }
+            Ok(())
+        })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();

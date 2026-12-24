@@ -765,7 +765,7 @@
   top: 0;
   left: 0;
   bottom: 0;
-  right: var(--sidebar-width, 356px);
+  right: var(--sidebar-width, 443px);
   width: auto !important;
   height: 100% !important;
   min-width: 0;
@@ -774,10 +774,10 @@
 
 @media (max-width: 780px) {
   :root[data-ui-skin="terminal"] [data-df-region="sidebar"] {
-    width: min(100vw, var(--sidebar-width, 356px)) !important;
+    width: min(100vw, var(--sidebar-width, 443px)) !important;
   }
   :root[data-ui-skin="terminal"] [data-df-region="viewport"] {
-    right: min(100vw, var(--sidebar-width, 356px));
+    right: min(100vw, var(--sidebar-width, 443px));
   }
 }
 

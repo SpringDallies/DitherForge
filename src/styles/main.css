@@ -508,8 +508,8 @@ input[type="number"] {
 canvas#mainViewportCanvas,
 canvas#hqPresentationCanvas {
   display: block;
+  image-rendering: -webkit-optimize-contrast;
   image-rendering: pixelated;
-  image-rendering: crisp-edges;
 }
 
 [data-high-quality-zoom="true"] canvas#mainViewportCanvas.smooth-downscale,
@@ -832,9 +832,10 @@ canvas#hqPresentationCanvas {
   }
 }
 
-/* Linux Tauri (WebKitGTK) only: disable glass blur where backdrop-filter is broken.
+/* Linux Tauri (WebKitGTK) only: disable glass blur on panels/overlays where backdrop-filter is broken.
+   Keep .sidebar-scroll-blur-band excluded so scroll-edge blur works on WebKitGTK builds that support it.
    Linux browsers (Chromium/Firefox) support backdrop-filter natively and keep blur effects enabled. */
-[data-platform="linux"][data-runtime="tauri"] *,
+[data-platform="linux"][data-runtime="tauri"] *:not(.sidebar-scroll-blur-band),
 [data-platform="linux"][data-runtime="tauri"] *::before,
 [data-platform="linux"][data-runtime="tauri"] *::after {
   backdrop-filter: none !important;

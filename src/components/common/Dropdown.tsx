@@ -135,7 +135,11 @@ export const Dropdown: React.FC<DropdownProps> = ({
     if (activeDropdownId === dropdownId) {
       setActiveDropdownId(null);
     }
-    if (immediate || !areAnimationsEnabled() || (!isOpen && !isClosing)) {
+    const isLinuxTauriRuntime =
+      typeof document !== 'undefined' &&
+      document.documentElement.getAttribute('data-platform') === 'linux' &&
+      document.documentElement.getAttribute('data-runtime') === 'tauri';
+    if (immediate || isLinuxTauriRuntime || !areAnimationsEnabled() || (!isOpen && !isClosing)) {
       setIsClosing(false);
       setSearch('');
       onHoverItem?.(null);
@@ -386,7 +390,6 @@ export const Dropdown: React.FC<DropdownProps> = ({
                               <button
                                 type="button"
                                 className="dropdown-item-delete-btn"
-                                title="Delete custom palette"
                                 aria-label={`Delete ${item.label}`}
                                 onMouseDown={(e) => {
                                   e.stopPropagation();
@@ -460,7 +463,6 @@ export const Dropdown: React.FC<DropdownProps> = ({
                           <button
                             type="button"
                             className="dropdown-item-delete-btn"
-                            title="Delete custom palette"
                             aria-label={`Delete ${item.label}`}
                             onMouseDown={(e) => {
                               e.stopPropagation();

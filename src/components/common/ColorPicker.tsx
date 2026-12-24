@@ -326,8 +326,7 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
         className={`effect-swatch-btn ${isOpen ? 'open' : ''}`}
         style={{ backgroundColor: currentHex }}
         onClick={togglePicker}
-        title="Open color picker"
-        aria-label="Pick color"
+        aria-label="Open color picker"
         aria-expanded={isOpen}
       />
 
@@ -390,7 +389,7 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
               setCopiedHex('copied');
               setTimeout(() => setCopiedHex(false), 1200);
             }}
-            title="Click to copy hex code or press Ctrl+V to paste Hex/HCL"
+            aria-label="Click to copy hex code or press Ctrl+V to paste Hex/HCL"
           >
             <span className="replica-swatch-hex-text" style={{ color: hexTextColor }}>
               {copiedHex === 'pasted' ? 'PASTED!' : copiedHex === 'copied' ? 'COPIED!' : currentHex.replace('#', '')}

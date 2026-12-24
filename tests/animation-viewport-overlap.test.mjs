@@ -20,10 +20,11 @@ assert(
   'FAIL: .canvas-area.animation-active must be defined in shell.css'
 );
 assert(
-  shellCss.includes('padding-bottom: 252px !important;'),
-  'FAIL: .canvas-area.animation-active must specify padding-bottom: 252px !important;'
+  shellCss.includes('padding-bottom: calc(var(--df-timeline-body-h, 184px) + 68px) !important;') ||
+    shellCss.includes('padding-bottom: 252px !important;'),
+  'FAIL: .canvas-area.animation-active must specify dynamic calc(var(--df-timeline-body-h, 184px) + 68px) or 252px padding-bottom'
 );
-console.log('  PASS: CSS defines .canvas-area.animation-active with padding-bottom: 252px !important;');
+console.log('  PASS: CSS defines .canvas-area.animation-active with dynamic 252px-default padding-bottom');
 
 // --- 2. CenterViewport.tsx Implementation Verification ---
 const centerViewportPath = path.resolve(__dirname, '../src/components/CenterViewport.tsx');

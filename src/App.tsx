@@ -71,7 +71,7 @@ export const App: React.FC = () => {
     if (ffmpegService.isTauri()) {
       ffmpegService.getStatus().then((status) => {
         setFfmpegStatus(status);
-        if (!status.ffmpeg_available) {
+        if (!status?.ffmpeg_available) {
           setIsFfmpegModalOpen(true);
         }
       });
@@ -339,7 +339,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Top Menu Bar */}
+      {/* Unified Single-Row Top Menu Bar & Custom TitleBar */}
       <div 
         className="topbar-wrapper"
         onMouseEnter={handleMouseEnterPeek} 

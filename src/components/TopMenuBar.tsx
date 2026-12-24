@@ -8,6 +8,7 @@ import { ColourForgeModal } from './dialogs/ColourForgeModal';
 import { UI_SKINS, getStoredSettings, saveStoredSettings, withUiSkinDefaults } from './dialogs/SettingsDialog';
 import { computeStepZoom, normalizeViewportZoomMode, requestViewportZoomTo } from '../utils/viewportZoom';
 import { Tooltip } from './common/Tooltip';
+import { TitleBarDots, TitleBarStatus } from './common/AppTitleBar';
 // @ts-ignore
 import { copyCanvasToClipboard } from '../dither-engine/exporters.js';
 import { getExportCanvas } from '../utils/animationExport';
@@ -342,8 +343,10 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({ onOpenSettings }) => {
         }}
       />
 
-      {/* Left: File | Edit | View pill */}
-      <nav className="menu-dropdowns" data-df-group="topbar-menus" onClick={(e) => e.stopPropagation()}>
+      {/* Left: Traffic lights (Windows/Linux Tauri) + File | Edit | View pill */}
+      <div className="topbar-left-cluster">
+        <TitleBarDots />
+        <nav className="menu-dropdowns" data-df-group="topbar-menus" onClick={(e) => e.stopPropagation()}>
         <div className="segmented-switch topbar-menu-pill" role="group" aria-label="Main Menu" style={{ overflow: 'visible' }}>
           <button
             type="button"
@@ -541,7 +544,11 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({ onOpenSettings }) => {
               </div>
             )}
         </div>
-      </nav>
+        </nav>
+      </div>
+
+      {/* Flexible draggable dynamic title / activity status slot (Windows/Linux Tauri) */}
+      <TitleBarStatus />
 
       {/* Center: Single 3-part cycling VIEWPORT pill + Video pill in Animation mode */}
       <div className="topbar-center-controls" data-df-group="topbar-viewport-controls">

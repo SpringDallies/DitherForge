@@ -680,10 +680,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
       }
       const ctrl = new AbortController();
       abortControllerRef.current = ctrl;
+      const fmtUpper = format.toUpperCase();
       setIsExportingSequence(true);
       setExportProgress(0);
-      setExportPhase(format === 'gif' || format === 'zip' ? 'dithering' : 'decoding');
+      const initPhase: ExportProgressPhase = format === 'gif' || format === 'zip' ? 'dithering' : 'decoding';
+      setExportPhase(initPhase);
       setExportFrameCounts({ current: 0, total: 0 });
+      useAppStore.getState().setAppActivity({ kind: initPhase, label: fmtUpper, percent: 0 });
 
       const baseState = useAppStore.getState();
       const stateSnapshot = {
@@ -698,9 +701,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
         phase?: ExportProgressPhase
       ) => {
         if (ctrl.signal.aborted) return;
-        setExportProgress(Math.round(Math.max(0, Math.min(1, p)) * 100));
+        const pct = Math.round(Math.max(0, Math.min(1, p)) * 100);
+        setExportProgress(pct);
         setExportFrameCounts({ current: frameIdx, total });
         if (phase) setExportPhase(phase);
+        useAppStore.getState().setAppActivity({
+          kind: phase || 'exporting',
+          label: fmtUpper,
+          percent: pct,
+          current: total > 0 ? frameIdx : undefined,
+          total: total > 0 ? total : undefined,
+        });
       };
 
       const jobPromise =
@@ -735,11 +746,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose }) => 
           );
           abortControllerRef.current = null;
           setIsExportingSequence(false);
+          useAppStore.getState().setAppActivity({ kind: 'idle' });
           onClose();
         })
         .catch((err) => {
           abortControllerRef.current = null;
           setIsExportingSequence(false);
+          useAppStore.getState().setAppActivity({ kind: 'idle' });
           if (err?.name === 'AbortError' || ctrl.signal.aborted) {
             addToast('Export cancelled', 'info');
             return;

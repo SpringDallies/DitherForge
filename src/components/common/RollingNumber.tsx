@@ -128,7 +128,7 @@ export const RollingNumberInput: React.FC<RollingNumberInputProps> = ({
       onFocus={() => {
         if (!disabled) setIsEditing(true);
       }}
-      title="Click to edit value"
+      aria-label="Click to edit value"
     >
       <RollingNumber value={value ?? 0} decimals={decimals} />
     </button>

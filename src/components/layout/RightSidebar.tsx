@@ -10,7 +10,7 @@ import { ColorPicker } from '../common/ColorPicker';
 import { useAppStore } from '../../state/useAppStore';
 import { historyManager } from '../../state/historyManager';
 import { useLenis } from '../../hooks/useLenis';
-import { areAnimationsEnabled, getStoredSettings, saveStoredSettings, type DitherForgeSettings, type LogoMode } from '../dialogs/SettingsDialog';
+import { applyPerformanceSettings, areAnimationsEnabled, getStoredSettings, saveStoredSettings, type DitherForgeSettings, type LogoMode } from '../dialogs/SettingsDialog';
 // Import frozen registries UNCHANGED
 // @ts-ignore
 import { ALGORITHM_REGISTRY } from '../../dither-engine/algorithms.js';
@@ -399,7 +399,7 @@ const SwatchColorPickerPopover: React.FC<SwatchColorPickerPopoverProps> = ({
           setCopiedHex('copied');
           setTimeout(() => setCopiedHex(false), 1200);
         }}
-        title="Click color to copy hex, or press Ctrl+V to paste Hex/HCL"
+        aria-label="Click color to copy hex, or press Ctrl+V to paste Hex/HCL"
       >
         <span className="replica-swatch-hex-text" style={{ color: hexTextColor }}>
           {copiedHex === 'pasted' ? 'PASTED!' : copiedHex === 'copied' ? 'COPIED!' : (localHex || '').replace('#', '')}
@@ -934,6 +934,11 @@ export const RightSidebar: React.FC = () => {
   const [exportFormat, setExportFormat] = useState<string>(getInitialExportFormat);
   const [videoExportFormat, setVideoExportFormat] = useState<'GIF' | 'MP4' | 'MOV' | 'WEBM'>('GIF');
   const [isExportingAnim, setIsExportingAnim] = useState<boolean>(false);
+
+  // Sync literal px backdrop-filter / mask values onto mounted scroll-edge bands (WebKitGTK Bug #289800)
+  useEffect(() => {
+    applyPerformanceSettings(getStoredSettings());
+  }, []);
   const [exportAnimPct, setExportAnimPct] = useState<number>(0);
   const [exportAnimPhase, setExportAnimPhase] = useState<ExportProgressPhase>('dithering');
   const [exportAnimFrames, setExportAnimFrames] = useState<{ current: number; total: number }>({ current: 0, total: 0 });
@@ -1894,7 +1899,7 @@ export const RightSidebar: React.FC = () => {
       <div 
         className={`sidebar-resize-handle ${isResizing ? 'resizing' : ''}`}
         onPointerDown={handleResizePointerDown}
-        title="Drag left/right to resize panel"
+        aria-label="Drag left/right to resize panel"
       />
       <SidebarSectionScrollbar
         scrollWrapperRef={scrollWrapperRef}
@@ -1931,12 +1936,17 @@ export const RightSidebar: React.FC = () => {
               Open Image
             </button>
             <div className="unified-pill-divider" />
+            <Tooltip
+              text={uiSkin === 'terminal' ? '' : (isExportingAnim ? 'Exporting animation...' : 'Click to export immediately')}
+              side="bottom"
+              style={{ flex: 1, height: '100%' }}
+            >
             <button
               type="button"
               id="export-action-btn"
               className="unified-pill-btn"
+              style={{ width: '100%' }}
               disabled={isExportingAnim}
-              title={uiSkin === 'terminal' ? undefined : (isExportingAnim ? "Exporting animation..." : "Click to export immediately")}
               onClick={() => {
                 if (uiSkin === 'terminal') {
                   window.dispatchEvent(new CustomEvent('ditherforge_open_export'));
@@ -1950,10 +1960,19 @@ export const RightSidebar: React.FC = () => {
                   const ctrl = new AbortController();
                   exportAnimAbortRef.current = ctrl;
                   const ext = videoExportFormat.toLowerCase();
+                  const fmtUpper = ext.toUpperCase();
                   setIsExportingAnim(true);
                   setExportAnimPct(0);
                   setExportAnimFrames({ current: 0, total: 0 });
-                  setExportAnimPhase(ext === 'gif' ? 'dithering' : 'decoding');
+                  const initialPhase: ExportProgressPhase = ext === 'gif' ? 'dithering' : 'decoding';
+                  setExportAnimPhase(initialPhase);
+                  useAppStore.getState().setAppActivity({
+                    kind: initialPhase,
+                    label: fmtUpper,
+                    percent: 0,
+                    current: 0,
+                    total: 0,
+                  });
 
                   const onSidebarProgress = (
                     p: number,
@@ -1962,11 +1981,21 @@ export const RightSidebar: React.FC = () => {
                     phase?: ExportProgressPhase
                   ) => {
                     if (ctrl.signal.aborted) return;
-                    setExportAnimPct(Math.round(Math.max(0, Math.min(1, p)) * 100));
-                    if (typeof tot === 'number' && tot > 0) {
-                      setExportAnimFrames({ current: Math.min(tot, Math.max(0, idx)), total: tot });
+                    const pct = Math.round(Math.max(0, Math.min(1, p)) * 100);
+                    setExportAnimPct(pct);
+                    const hasTot = typeof tot === 'number' && tot > 0;
+                    const cur = hasTot ? Math.min(tot, Math.max(0, idx)) : 0;
+                    if (hasTot) {
+                      setExportAnimFrames({ current: cur, total: tot });
                     }
                     if (phase) setExportAnimPhase(phase);
+                    useAppStore.getState().setAppActivity({
+                      kind: phase || (ext === 'gif' ? 'dithering' : 'encoding'),
+                      label: fmtUpper,
+                      percent: pct,
+                      current: hasTot ? cur : undefined,
+                      total: hasTot ? tot : undefined,
+                    });
                   };
 
                   const exportPromise =
@@ -2001,6 +2030,7 @@ export const RightSidebar: React.FC = () => {
                       setIsExportingAnim(false);
                       setExportAnimPct(0);
                       setExportAnimFrames({ current: 0, total: 0 });
+                      useAppStore.getState().setAppActivity({ kind: 'idle' });
                     });
                   return;
                 }
@@ -2034,13 +2064,14 @@ export const RightSidebar: React.FC = () => {
             >
               {isExportingAnim ? `Exporting ${exportAnimPct}%` : (appMode === 'animation' ? 'Export Video' : 'Export Image')}
             </button>
+            </Tooltip>
             {uiSkin !== 'terminal' && (
+              <Tooltip text={isExportingAnim ? 'Export in progress' : 'Click to switch export format'} side="bottom" style={{ height: '100%' }}>
               <button
                 type="button"
                 id="export-format-toggle"
                 className="export-format-toggle"
                 disabled={isExportingAnim}
-                title={isExportingAnim ? 'Export in progress' : 'Click to switch export format'}
                 aria-label={`Export format: ${appMode === 'animation' ? videoExportFormat : exportFormat}. Click to change.`}
                 onClick={() => {
                   if (isExportingAnim) return;
@@ -2068,6 +2099,7 @@ export const RightSidebar: React.FC = () => {
               >
                 {appMode === 'animation' ? videoExportFormat : exportFormat}
               </button>
+              </Tooltip>
             )}
           </div>
           {isExportingAnim && (
@@ -2140,15 +2172,16 @@ export const RightSidebar: React.FC = () => {
               ) : (
                 <span className="section-title-text">Styles</span>
               )}
+              <Tooltip text="Reset styles" side="bottom">
               <button
                 type="button"
                 className="card-reset-icon-btn"
-                title="Reset styles"
                 aria-label="Reset styles"
                 onClick={() => { resetCurrentAlgoParams(); resetAsciiSettings(); setActiveCategory('all'); }}
               >
                 <RotateCcw size={17} strokeWidth={2.2} />
               </button>
+              </Tooltip>
             </div>
 
             {!collapsedSections.style && (
@@ -2228,7 +2261,7 @@ export const RightSidebar: React.FC = () => {
                         aria-expanded={isAlgoListboxOpen && !isAlgoListboxClosing}
                       >
                         <div className="algo-listbox-label-wrap">
-                          <span className="algo-listbox-label" title={currentAlgo.name}>
+                          <span className="algo-listbox-label">
                             {currentAlgo.name}
                           </span>
                         </div>
@@ -2266,7 +2299,7 @@ export const RightSidebar: React.FC = () => {
                             onClick={() => handleNextCategory()}
                             role="button"
                             tabIndex={0}
-                            title="Click to cycle categories"
+                            aria-label="Click to cycle categories"
                           >
                             <span className="algo-dropdown-category-title">
                               {activeCategory === 'all' ? 'All' : (categoryDropdownItems.find(c => c.id === activeCategory)?.label?.split(' (')[0] || 'All')}
@@ -2683,10 +2716,10 @@ export const RightSidebar: React.FC = () => {
                 >
                   <span className="section-title-text">ASCII</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Tooltip text="Reset ASCII settings" side="bottom">
                     <button
                       type="button"
                       className="card-reset-icon-btn"
-                      title="Reset ASCII settings"
                       aria-label="Reset ASCII settings"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -2695,6 +2728,7 @@ export const RightSidebar: React.FC = () => {
                     >
                       <RotateCcw size={17} strokeWidth={2.2} />
                     </button>
+                    </Tooltip>
                   </div>
                 </div>
 
@@ -2713,10 +2747,10 @@ export const RightSidebar: React.FC = () => {
                 >
                   <span className="section-title-text">Typography & Grid</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Tooltip text="Reset Typography & Grid settings" side="bottom">
                     <button
                       type="button"
                       className="card-reset-icon-btn"
-                      title="Reset Typography & Grid settings"
                       aria-label="Reset Typography & Grid settings"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -2734,6 +2768,7 @@ export const RightSidebar: React.FC = () => {
                     >
                       <RotateCcw size={17} strokeWidth={2.2} />
                     </button>
+                    </Tooltip>
                   </div>
                 </div>
 
@@ -2752,10 +2787,10 @@ export const RightSidebar: React.FC = () => {
                 >
                   <span className="section-title-text">Tone & Sampling</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Tooltip text="Reset Tone & Sampling settings" side="bottom">
                     <button
                       type="button"
                       className="card-reset-icon-btn"
-                      title="Reset Tone & Sampling settings"
                       aria-label="Reset Tone & Sampling settings"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -2774,6 +2809,7 @@ export const RightSidebar: React.FC = () => {
                     >
                       <RotateCcw size={17} strokeWidth={2.2} />
                     </button>
+                    </Tooltip>
                   </div>
                 </div>
 
@@ -2792,10 +2828,10 @@ export const RightSidebar: React.FC = () => {
                 >
                   <span className="section-title-text">Color & Background</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Tooltip text="Reset Color & Background settings" side="bottom">
                     <button
                       type="button"
                       className="card-reset-icon-btn"
-                      title="Reset Color & Background settings"
                       aria-label="Reset Color & Background settings"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -2813,6 +2849,7 @@ export const RightSidebar: React.FC = () => {
                     >
                       <RotateCcw size={17} strokeWidth={2.2} />
                     </button>
+                    </Tooltip>
                   </div>
                 </div>
 
@@ -2831,10 +2868,10 @@ export const RightSidebar: React.FC = () => {
                 >
                   <span className="section-title-text">ASCII Effects</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Tooltip text="Reset ASCII effects" side="bottom">
                     <button
                       type="button"
                       className="card-reset-icon-btn"
-                      title="Reset ASCII effects"
                       aria-label="Reset ASCII effects"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -2848,6 +2885,7 @@ export const RightSidebar: React.FC = () => {
                     >
                       <RotateCcw size={17} strokeWidth={2.2} />
                     </button>
+                    </Tooltip>
                   </div>
                 </div>
 
@@ -2877,15 +2915,16 @@ export const RightSidebar: React.FC = () => {
               ) : (
                 <span className="section-title-text">Adjustments</span>
               )}
+              <Tooltip text="Reset adjustments" side="bottom">
               <button
                 type="button"
                 className="card-reset-icon-btn"
-                title="Reset adjustments"
                 aria-label="Reset adjustments"
                 onClick={() => resetAllAdjustments()}
               >
                 <RotateCcw size={17} strokeWidth={2.2} />
               </button>
+              </Tooltip>
             </div>
 
             {!collapsedSections.adjustments && (
@@ -3234,22 +3273,22 @@ export const RightSidebar: React.FC = () => {
                     <button
                       type="button"
                       className="card-reset-icon-btn"
-                      title="Open ColourForge Palette Studio"
                       aria-label="Open ColourForge Palette Studio"
                       onClick={() => setIsColourForgeOpen(true)}
                     >
                       <Palette size={15} strokeWidth={2.2} />
                     </button>
                   </Tooltip>
+                  <Tooltip text="Reset colour palette" side="bottom">
                   <button
                     type="button"
                     className="card-reset-icon-btn"
-                    title="Reset colour palette"
                     aria-label="Reset colour palette"
                     onClick={() => setActivePaletteId(BUILTIN_PALETTES[0]?.id || 'monochrome_1bit')}
                   >
                     <RotateCcw size={17} strokeWidth={2.2} />
                   </button>
+                  </Tooltip>
                 </div>
               )}
             </div>
@@ -3314,7 +3353,7 @@ export const RightSidebar: React.FC = () => {
                         <div
                           key={i}
                           className={`replica-swatch-segment ${isActive ? 'active' : ''}`}
-                          title={`Swatch ${i + 1}: ${hex}`}
+                          aria-label={`Swatch ${i + 1}: ${hex}`}
                           style={{
                             backgroundColor: `rgb(${c[0]}, ${c[1]}, ${c[2]})`,
                             opacity: isBeyondDepth ? 0.35 : 1
@@ -3650,15 +3689,16 @@ export const RightSidebar: React.FC = () => {
               ) : (
                 <span className="section-title-text">Effects Stack</span>
               )}
+              <Tooltip text="Reset effects stack" side="bottom">
               <button
                 type="button"
                 className="card-reset-icon-btn"
-                title="Reset effects stack"
                 aria-label="Reset effects stack"
                 onClick={() => resetEffects()}
               >
                 <RotateCcw size={17} strokeWidth={2.2} />
               </button>
+              </Tooltip>
             </div>
 
             {!collapsedSections.effects && (
@@ -3717,7 +3757,7 @@ export const RightSidebar: React.FC = () => {
                         {activeCount > 0 ? (
                           <span
                             className="effects-category-badge"
-                            title={`${activeCount} active effect${activeCount > 1 ? 's' : ''}`}
+                            aria-label={`${activeCount} active effect${activeCount > 1 ? 's' : ''}`}
                           >
                             {activeCount}
                           </span>
@@ -4260,9 +4300,10 @@ export const RightSidebar: React.FC = () => {
                             );
                             useAppStore.setState({ effects: mergedEffects });
                           }}
-                          title={`Apply preset: ${preset.name}`}
+                          aria-label={`Apply preset: ${preset.name}`}
                         >
                           <span className="replica-preset-name">{preset.name}</span>
+                          <Tooltip text="Delete preset" side="left">
                           <button
                             type="button"
                             className="replica-preset-delete-btn"
@@ -4272,11 +4313,11 @@ export const RightSidebar: React.FC = () => {
                               saveUserPresetsV2(updated);
                               setUserPresets(updated);
                             }}
-                            title="Delete preset"
                             aria-label={`Delete preset ${preset.name}`}
                           >
                             <X size={14} strokeWidth={2.2} />
                           </button>
+                          </Tooltip>
                         </div>
                       ))}
                     </div>

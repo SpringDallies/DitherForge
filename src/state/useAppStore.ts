@@ -511,6 +511,20 @@ interface AppState {
   devLogs: Array<{ level: 'info' | 'warn' | 'error'; category: string; msg: string; time: string; durationMs?: number }>;
   addDevLog: (level: 'info' | 'warn' | 'error', category: string, msg: string, durationMs?: number) => void;
   clearDevLogs: () => void;
+  appActivity: {
+    kind: 'idle' | 'dithering' | 'exporting' | 'decoding' | 'encoding';
+    label?: string;
+    percent?: number;
+    current?: number;
+    total?: number;
+  };
+  setAppActivity: (activity: {
+    kind: 'idle' | 'dithering' | 'exporting' | 'decoding' | 'encoding';
+    label?: string;
+    percent?: number;
+    current?: number;
+    total?: number;
+  }) => void;
 
   zoom: number;
   panX: number;
@@ -577,7 +591,7 @@ const getStoredSidebarWidth = (): number => {
       if (!isNaN(num) && num >= 320 && num <= 700) return num;
     }
   } catch {}
-  return 356;
+  return 443;
 };
 
 const VALID_THEMES = new Set([
@@ -1026,7 +1040,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     return { success: true, importedCount: res.validatedSets.length, skippedCount: res.skippedCount };
   },
 
-  algorithmId: 'floyd-steinberg',
+  algorithmId: 'none',
   algoParams: buildInitialAlgoParamsMap(),
   setAlgorithmId: (id: string) => set((state) => {
     const isAscii = id.startsWith('ascii-');
@@ -1407,6 +1421,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { devLogs: next };
     }),
   clearDevLogs: () => set({ devLogs: [] }),
+  appActivity: { kind: 'idle' },
+  setAppActivity: (appActivity) => set({ appActivity }),
 
   zoom: 100,
   panX: 0,

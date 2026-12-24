@@ -11,7 +11,7 @@ import { Dropdown } from './common/Dropdown';
 import { Tooltip } from './common/Tooltip';
 import { TerminalWindow } from './common/TerminalWindow';
 import { LoadingScreen } from './common/LoadingScreen';
-import { getStoredSettings, DitherForgeSettings } from './dialogs/SettingsDialog';
+import { getStoredSettings, areAnimationsEnabled, DitherForgeSettings } from './dialogs/SettingsDialog';
 import {
   computeWheelZoom,
   clampZoomSmoothing,
@@ -685,14 +685,6 @@ export const CenterViewport: React.FC = () => {
   cssZoomPctRef.current = cssZoomPct;
   const stageScale = zoom / cssZoomPct;
 
-  // Keep imperative DOM transform strictly synced with React's vDOM & baked CSS canvas scale
-  // (React skips overwriting style.transform when vDOM string didn't change after imperative rAF writes).
-  useLayoutEffect(() => {
-    if (stageRef.current && !smoothZoomRef.current && !isDraggingRef.current) {
-      stageRef.current.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${stageScale})`;
-    }
-  }, [panX, panY, stageScale, cssZoomPct, sourceImageData]);
-
   const isElementUI = useCallback((el: Element | null): boolean => {
     if (!el) return false;
     if (el.closest(
@@ -734,6 +726,103 @@ export const CenterViewport: React.FC = () => {
   }, []);
 
   const [isDraggingSplitter, setIsDraggingSplitter] = useState(false);
+  const compareLayerRef = useRef<HTMLDivElement | null>(null);
+  const splitDividerRef = useRef<HTMLDivElement | null>(null);
+  const splitHandleRef = useRef<HTMLButtonElement | null>(null);
+  const compareBadgeLeftRef = useRef<HTMLDivElement | null>(null);
+  const compareBadgeRightRef = useRef<HTMLDivElement | null>(null);
+  const splitRatioLiveRef = useRef<number>(splitRatio);
+  const splitRafRef = useRef<number | null>(null);
+  const splitAnimRafRef = useRef<number | null>(null);
+  const compareDitheredCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const compareOriginalCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const compareDitheredVersionRef = useRef<number>(0);
+  const syncedDitheredVersionRef = useRef<number>(-1);
+  const syncedOriginalDataRef = useRef<ImageData | null>(null);
+  splitRatioLiveRef.current = splitRatio;
+
+  // Screen-space Compare overlay sync: keeps divider, handle & badges 1:1 pixel crisp
+  // outside the CSS-scaled stage transform so zooming NEVER blurs or scales UI chrome.
+  const syncCompareOverlayRect = useCallback(() => {
+    const layer = compareLayerRef.current;
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!layer || !container || !canvas) return;
+    const cRect = container.getBoundingClientRect();
+    const imgRect = canvas.getBoundingClientRect();
+    if (imgRect.width <= 0 || imgRect.height <= 0) return;
+
+    const imgLeft = imgRect.left - cRect.left;
+    const imgTop = imgRect.top - cRect.top;
+    const imgW = imgRect.width;
+    const imgH = imgRect.height;
+
+    layer.style.left = `${imgLeft}px`;
+    layer.style.top = `${imgTop}px`;
+    layer.style.width = `${imgW}px`;
+    layer.style.height = `${imgH}px`;
+
+    // Keep handle vertically centered in the VISIBLE intersection of image & viewport.
+    // When zoomed out below full handle height, gently shrink/hide instead of overflowing the image.
+    const visTop = Math.max(46, imgTop);
+    const visBottom = Math.min(cRect.height - 12, imgTop + imgH);
+    const visH = Math.max(0, visBottom - visTop);
+    const handleY =
+      imgH <= 56
+        ? imgH * 0.5
+        : visBottom > visTop
+          ? (visTop + visBottom) * 0.5 - imgTop
+          : imgH * 0.5;
+    if (splitHandleRef.current) {
+      const clampedY = imgH <= 56 ? imgH * 0.5 : Math.max(22, Math.min(imgH - 22, handleY));
+      splitHandleRef.current.style.top = `${clampedY}px`;
+      const showHandle = imgW >= 42 && imgH >= 36;
+      const smallScale = imgH < 100 ? Math.max(0.55, imgH / 100) : 1;
+      splitHandleRef.current.style.opacity = showHandle ? '1' : '0';
+      splitHandleRef.current.style.pointerEvents = showHandle ? 'auto' : 'none';
+      splitHandleRef.current.style.setProperty('--handle-zoom-fit', smallScale.toFixed(3));
+    }
+
+    // Hide pill badges cleanly when zoomed out too small (prevents badge/handle collision!)
+    const showBadges = imgW >= 220 && imgH >= 96 && visH >= 80;
+    const badgeTop = Math.max(52, imgTop + 10) - imgTop;
+    const leftEdge = Math.max(12, imgLeft + 10) - imgLeft;
+    const rightEdge = Math.max(10, imgLeft + imgW - cRect.width + 12);
+    const r = splitRatioLiveRef.current;
+    const splitPx = imgW * r;
+    if (compareBadgeLeftRef.current) {
+      compareBadgeLeftRef.current.style.top = `${Math.max(10, Math.min(imgH - 34, badgeTop))}px`;
+      compareBadgeLeftRef.current.style.left = `${leftEdge}px`;
+      const t = showBadges ? Math.max(0, Math.min(1, (splitPx - 28) / 72)) : 0;
+      compareBadgeLeftRef.current.style.opacity = t.toFixed(3);
+      compareBadgeLeftRef.current.style.setProperty('--badge-shift-x', `${((t - 1) * 8).toFixed(2)}px`);
+    }
+    if (compareBadgeRightRef.current) {
+      compareBadgeRightRef.current.style.top = `${Math.max(10, Math.min(imgH - 34, badgeTop))}px`;
+      compareBadgeRightRef.current.style.right = `${rightEdge}px`;
+      const t = showBadges ? Math.max(0, Math.min(1, (imgW - splitPx - 28) / 72)) : 0;
+      compareBadgeRightRef.current.style.opacity = t.toFixed(3);
+      compareBadgeRightRef.current.style.setProperty('--badge-shift-x', `${((1 - t) * 8).toFixed(2)}px`);
+    }
+  }, []);
+
+  // Keep imperative DOM transform strictly synced with React's vDOM & baked CSS canvas scale
+  // (React skips overwriting style.transform when vDOM string didn't change after imperative rAF writes).
+  useLayoutEffect(() => {
+    if (stageRef.current && !smoothZoomRef.current && !isDraggingRef.current) {
+      stageRef.current.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${stageScale})`;
+    }
+    if (showBeforeAfter && !isOriginalView) {
+      syncCompareOverlayRect();
+    }
+  }, [panX, panY, stageScale, cssZoomPct, sourceImageData, showBeforeAfter, isOriginalView, zoom, appMode, hasConfiguredAnimation, sidebarWidth, syncCompareOverlayRect]);
+
+  useEffect(() => {
+    if (!showBeforeAfter || isOriginalView) return;
+    const onResize = () => syncCompareOverlayRect();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [showBeforeAfter, isOriginalView, syncCompareOverlayRect]);
   const [isScrubbingTimeline, setIsScrubbingTimeline] = useState(false);
   const [draggingTrackBar, setDraggingTrackBar] = useState<{
     id: string;
@@ -1261,24 +1350,236 @@ export const CenterViewport: React.FC = () => {
     addAnimationTrack
   ]);
 
-  // Split Divider Dragging
+  // Increment version whenever pure dithered buffer updates so compare offscreen canvas syncs once
+  const syncCompareCanvases = useCallback((dithered: ImageData, original: ImageData) => {
+    if (!compareDitheredCanvasRef.current) {
+      compareDitheredCanvasRef.current = document.createElement('canvas');
+    }
+    const dc = compareDitheredCanvasRef.current;
+    if (syncedDitheredVersionRef.current !== compareDitheredVersionRef.current || dc.width !== dithered.width || dc.height !== dithered.height) {
+      if (dc.width !== dithered.width || dc.height !== dithered.height) {
+        dc.width = dithered.width;
+        dc.height = dithered.height;
+      }
+      const dctx = dc.getContext('2d');
+      if (dctx) dctx.putImageData(dithered, 0, 0);
+      syncedDitheredVersionRef.current = compareDitheredVersionRef.current;
+    }
+
+    if (!compareOriginalCanvasRef.current) {
+      compareOriginalCanvasRef.current = document.createElement('canvas');
+    }
+    const oc = compareOriginalCanvasRef.current;
+    if (syncedOriginalDataRef.current !== original || oc.width !== original.width || oc.height !== original.height) {
+      if (oc.width !== original.width || oc.height !== original.height) {
+        oc.width = original.width;
+        oc.height = original.height;
+      }
+      const octx = oc.getContext('2d');
+      if (octx) octx.putImageData(original, 0, 0);
+      syncedOriginalDataRef.current = original;
+    }
+    return { dc, oc };
+  }, []);
+
+  const blitCompareSplit = useCallback((ratio: number) => {
+    const canvas = canvasRef.current;
+    const dithered = lastDitheredImageRef.current;
+    const original = sourceImageData;
+    if (!canvas || !dithered || !original) return;
+    const isAsciiActive = algorithmId.startsWith('ascii-') || renderMode === 'ascii';
+    if (isAsciiActive && lastAsciiGridRef.current && !isOriginalView) {
+      const fullWidth = original.width;
+      const fullHeight = original.height;
+      const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+      const maxAsciiScale = isPlaying ? 2 : 4;
+      const maxDimensionScale = Math.min(
+        maxAsciiScale,
+        Math.floor(16384 / Math.max(fullWidth, 1)),
+        Math.floor(16384 / Math.max(fullHeight, 1))
+      );
+      const asciiResScale = Math.max(1, Math.min(Math.max(1, maxDimensionScale), Math.round((zoom / 100) * dpr)));
+      renderAsciiVectorToCanvas(
+        lastAsciiGridRef.current,
+        asciiSettings,
+        canvas,
+        asciiResScale,
+        videoCanvasRef.current || sourceImageCanvasRef.current || proxyCanvasRef.current,
+        ratio,
+        effects,
+        { frameIndex: 0, time: 0, fps: 30 }
+      );
+      return;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const { dc, oc } = syncCompareCanvases(dithered, original);
+    const dstW = canvas.width;
+    const dstH = canvas.height;
+    if (dstW <= 0 || dstH <= 0) return;
+    const srcSplitX = Math.max(0, Math.min(dc.width, Math.round(dc.width * ratio)));
+    const origSplitX = Math.max(0, Math.min(oc.width, Math.round(oc.width * ratio)));
+    const dstSplitX = Math.max(0, Math.min(dstW, Math.round(dstW * ratio)));
+    ctx.imageSmoothingEnabled = Boolean(highQualityZoom && dstW < original.width);
+    if (dstSplitX > 0 && srcSplitX > 0) {
+      ctx.drawImage(dc, 0, 0, srcSplitX, dc.height, 0, 0, dstSplitX, dstH);
+    }
+    if (dstSplitX < dstW && origSplitX < oc.width) {
+      ctx.drawImage(oc, origSplitX, 0, oc.width - origSplitX, oc.height, dstSplitX, 0, dstW - dstSplitX, dstH);
+    }
+  }, [sourceImageData, algorithmId, renderMode, isOriginalView, isPlaying, zoom, asciiSettings, effects, highQualityZoom, syncCompareCanvases]);
+
+  const applySplitVisuals = useCallback((ratio: number) => {
+    const r = Math.max(0.02, Math.min(0.98, ratio));
+    splitRatioLiveRef.current = r;
+    if (splitDividerRef.current) {
+      splitDividerRef.current.style.left = `${r * 100}%`;
+      splitDividerRef.current.toggleAttribute('data-centered', Math.abs(r - 0.5) < 0.004);
+    }
+    // Edge-aware badge fade based on actual screen px distance (hidden when zoomed out tiny)
+    const lr = compareLayerRef.current?.getBoundingClientRect();
+    const imgW = lr?.width || 400;
+    const imgH = lr?.height || 300;
+    const showBadges = imgW >= 220 && imgH >= 96;
+    const splitPx = imgW * r;
+    if (compareBadgeLeftRef.current) {
+      const t = showBadges ? Math.max(0, Math.min(1, (splitPx - 28) / 72)) : 0;
+      compareBadgeLeftRef.current.style.opacity = t.toFixed(3);
+      compareBadgeLeftRef.current.style.setProperty('--badge-shift-x', `${((t - 1) * 8).toFixed(2)}px`);
+    }
+    if (compareBadgeRightRef.current) {
+      const t = showBadges ? Math.max(0, Math.min(1, (imgW - splitPx - 28) / 72)) : 0;
+      compareBadgeRightRef.current.style.opacity = t.toFixed(3);
+      compareBadgeRightRef.current.style.setProperty('--badge-shift-x', `${((1 - t) * 8).toFixed(2)}px`);
+    }
+  }, []);
+
+  const stopSplitAnimations = useCallback(() => {
+    if (splitRafRef.current !== null) {
+      window.cancelAnimationFrame(splitRafRef.current);
+      splitRafRef.current = null;
+    }
+    if (splitAnimRafRef.current !== null) {
+      window.cancelAnimationFrame(splitAnimRafRef.current);
+      splitAnimRafRef.current = null;
+    }
+  }, []);
+
+  const animateSplitTo = useCallback((target: number) => {
+    stopSplitAnimations();
+    const clampedTarget = Math.max(0.02, Math.min(0.98, target));
+    let pos = splitRatioLiveRef.current;
+    let vel = 0;
+    let lastTime = performance.now();
+    const step = (now: number) => {
+      const dt = Math.min(0.032, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+      // Critically-damped spring (fast, zero overshoot)
+      const stiffness = 260;
+      const damping = 32;
+      const accel = (clampedTarget - pos) * stiffness - vel * damping;
+      vel += accel * dt;
+      pos += vel * dt;
+      if (Math.abs(clampedTarget - pos) < 0.001 && Math.abs(vel) < 0.01) {
+        pos = clampedTarget;
+        applySplitVisuals(pos);
+        blitCompareSplit(pos);
+        splitAnimRafRef.current = null;
+        setSplitRatio(pos);
+        return;
+      }
+      applySplitVisuals(pos);
+      blitCompareSplit(pos);
+      splitAnimRafRef.current = window.requestAnimationFrame(step);
+    };
+    splitAnimRafRef.current = window.requestAnimationFrame(step);
+  }, [stopSplitAnimations, applySplitVisuals, blitCompareSplit, setSplitRatio]);
+
+  // Split Divider Dragging: imperative handle + badge fade + single-rAF blit + momentum coast
   useEffect(() => {
     if (!isDraggingSplitter) return;
+    stopSplitAnimations();
+    let smoothedVel = 0;
+    let lastMoveX = splitRatioLiveRef.current;
+    let lastMoveTime = performance.now();
+
     const handleWindowMouseMove = (e: MouseEvent) => {
       if (!canvasRef.current) return;
       const rect = canvasRef.current.getBoundingClientRect();
       if (rect.width <= 0) return;
-      const relativeX = (e.clientX - rect.left) / rect.width;
-      setSplitRatio(Math.max(0.02, Math.min(0.98, relativeX)));
+      let next = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / rect.width));
+      // Subtle magnetic center detent when moving gently near 50%
+      const now = performance.now();
+      const dt = Math.max(0.001, (now - lastMoveTime) / 1000);
+      const rawVel = (next - lastMoveX) / dt;
+      smoothedVel = smoothedVel * 0.65 + rawVel * 0.35;
+      lastMoveX = next;
+      lastMoveTime = now;
+      if (Math.abs(next - 0.5) < 0.012 && Math.abs(smoothedVel) < 0.8) {
+        next = 0.5;
+      }
+      applySplitVisuals(next);
+      if (splitRafRef.current === null) {
+        splitRafRef.current = window.requestAnimationFrame(() => {
+          splitRafRef.current = null;
+          blitCompareSplit(splitRatioLiveRef.current);
+        });
+      }
     };
-    const handleWindowMouseUp = () => setIsDraggingSplitter(false);
+
+    const handleWindowMouseUp = () => {
+      if (splitRafRef.current !== null) {
+        window.cancelAnimationFrame(splitRafRef.current);
+        splitRafRef.current = null;
+      }
+      setIsDraggingSplitter(false);
+      // Fast-flick inertia coast (only triggers on brisk throws)
+      const idleMs = performance.now() - lastMoveTime;
+      const releaseVel = idleMs > 60 ? 0 : Math.max(-3.5, Math.min(3.5, smoothedVel));
+      if (Math.abs(releaseVel) > 0.45) {
+        let pos = splitRatioLiveRef.current;
+        let vel = releaseVel;
+        let prevTime = performance.now();
+        const coast = (now: number) => {
+          const dt = Math.min(0.032, Math.max(0.001, (now - prevTime) / 1000));
+          prevTime = now;
+          pos += vel * dt;
+          vel *= Math.exp(-dt * 9.5);
+          if (pos <= 0.02 || pos >= 0.98) {
+            pos = Math.max(0.02, Math.min(0.98, pos));
+            vel = 0;
+          }
+          applySplitVisuals(pos);
+          blitCompareSplit(pos);
+          if (Math.abs(vel) < 0.02) {
+            splitAnimRafRef.current = null;
+            setSplitRatio(pos);
+            return;
+          }
+          splitAnimRafRef.current = window.requestAnimationFrame(coast);
+        };
+        splitAnimRafRef.current = window.requestAnimationFrame(coast);
+      } else {
+        blitCompareSplit(splitRatioLiveRef.current);
+        setSplitRatio(splitRatioLiveRef.current);
+      }
+    };
+
     window.addEventListener('mousemove', handleWindowMouseMove);
     window.addEventListener('mouseup', handleWindowMouseUp);
     return () => {
+      if (splitRafRef.current !== null) {
+        window.cancelAnimationFrame(splitRafRef.current);
+        splitRafRef.current = null;
+      }
       window.removeEventListener('mousemove', handleWindowMouseMove);
       window.removeEventListener('mouseup', handleWindowMouseUp);
     };
-  }, [isDraggingSplitter, setSplitRatio]);
+  }, [isDraggingSplitter, setSplitRatio, blitCompareSplit, applySplitVisuals, stopSplitAnimations]);
+
+  useEffect(() => {
+    return () => stopSplitAnimations();
+  }, [stopSplitAnimations]);
 
   // Unified Pointer-Event Viewport Panning with Pointer Capture & RAF Compositing
   const handleViewportPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -1321,6 +1622,7 @@ export const CenterViewport: React.FC = () => {
           const basePct = cssZoomPctRef.current || 100;
           stageRef.current.style.transform =
             `translate3d(${panRef.current.x}px, ${panRef.current.y}px, 0) scale(${currentZoom / basePct})`;
+          syncCompareOverlayRect();
         }
         rafIdRef.current = null;
       });
@@ -1370,6 +1672,7 @@ export const CenterViewport: React.FC = () => {
         if (stageRef.current) {
           const basePct = cssZoomPctRef.current || 100;
           stageRef.current.style.transform = `translate3d(${px}px, ${py}px, 0) scale(${z / basePct})`;
+          syncCompareOverlayRect();
         }
       };
 
@@ -1575,6 +1878,7 @@ export const CenterViewport: React.FC = () => {
             if (stageRef.current) {
               const basePct = cssZoomPctRef.current || 100;
               stageRef.current.style.transform = `translate3d(${s.targetPanX}px, ${s.targetPanY}px, 0) scale(${s.targetZoom / basePct})`;
+              syncCompareOverlayRect();
             }
             panRef.current = { x: s.targetPanX, y: s.targetPanY };
             smoothZoomRef.current = null;
@@ -1588,6 +1892,7 @@ export const CenterViewport: React.FC = () => {
           if (stageRef.current) {
             const basePct = cssZoomPctRef.current || 100;
             stageRef.current.style.transform = `translate3d(${s.curPanX}px, ${s.curPanY}px, 0) scale(${s.curZoom / basePct})`;
+            syncCompareOverlayRect();
           }
           s.rafId = requestAnimationFrame(stepSmoothZoom);
         };
@@ -1686,6 +1991,54 @@ export const CenterViewport: React.FC = () => {
   const proxyCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const proxyCacheRef = useRef<{ source: ImageData; low: ImageData; mid: ImageData } | null>(null);
   const lastDitheredImageRef = useRef<ImageData | null>(null);
+  const crossfadeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const crossfadeRafRef = useRef<number | null>(null);
+  const crossfadeTimerRef = useRef<number | null>(null);
+  const lastCrossfadeSourceRef = useRef<ImageData | null>(null);
+  const lastCrossfadeKeyRef = useRef<string>('');
+  const triggerCanvasCrossfade = useCallback((sourceCanvas: HTMLCanvasElement) => {
+    const overlay = crossfadeCanvasRef.current;
+    if (!overlay || sourceCanvas.width <= 0 || sourceCanvas.height <= 0) return;
+    if (crossfadeRafRef.current !== null) {
+      window.cancelAnimationFrame(crossfadeRafRef.current);
+      crossfadeRafRef.current = null;
+    }
+    if (crossfadeTimerRef.current !== null) {
+      window.clearTimeout(crossfadeTimerRef.current);
+      crossfadeTimerRef.current = null;
+    }
+    if (overlay.width !== sourceCanvas.width || overlay.height !== sourceCanvas.height) {
+      overlay.width = sourceCanvas.width;
+      overlay.height = sourceCanvas.height;
+    }
+    const octx = overlay.getContext('2d');
+    if (!octx) return;
+    octx.clearRect(0, 0, overlay.width, overlay.height);
+    octx.drawImage(sourceCanvas, 0, 0);
+    overlay.style.transition = 'none';
+    overlay.style.opacity = '1';
+    overlay.style.display = 'block';
+    crossfadeRafRef.current = window.requestAnimationFrame(() => {
+      crossfadeRafRef.current = window.requestAnimationFrame(() => {
+        crossfadeRafRef.current = null;
+        if (!crossfadeCanvasRef.current) return;
+        crossfadeCanvasRef.current.style.transition = 'opacity 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+        crossfadeCanvasRef.current.style.opacity = '0';
+      });
+    });
+    crossfadeTimerRef.current = window.setTimeout(() => {
+      crossfadeTimerRef.current = null;
+      if (crossfadeCanvasRef.current) {
+        crossfadeCanvasRef.current.style.display = 'none';
+      }
+    }, 260);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (crossfadeRafRef.current !== null) window.cancelAnimationFrame(crossfadeRafRef.current);
+      if (crossfadeTimerRef.current !== null) window.clearTimeout(crossfadeTimerRef.current);
+    };
+  }, []);
   const lastAsciiGridRef = useRef<any>(null);
   const renderNonceRef = useRef<number>(0);
   const isRenderingRef = useRef<boolean>(false);
@@ -2409,11 +2762,14 @@ export const CenterViewport: React.FC = () => {
     }
 
     lastDitheredImageRef.current = finalImageData;
+    compareDitheredVersionRef.current += 1;
     lastRenderSignatureRef.current = renderSig;
 
     const drawToCanvas = (imgData: ImageData) => {
       if (width === fullWidth && height === fullHeight) {
-        lastRenderedFullImageRef.current = imgData;
+        if (!showBeforeAfter && !isOriginalView) {
+          lastRenderedFullImageRef.current = imgData;
+        }
         if (isAsciiActive && lastAsciiGridRef.current && !isOriginalView) {
           if (canvas.width !== targetCanvasW || canvas.height !== targetCanvasH) {
             canvas.width = targetCanvasW;
@@ -2491,30 +2847,73 @@ export const CenterViewport: React.FC = () => {
     };
 
     if (!preRender) {
+      const firstPal = workingPalette?.[0]?.join(',') || '';
+      const lastPal = workingPalette?.[workingPalette.length - 1]?.join(',') || '';
+      const crossfadeKey = `${algorithmId}|${renderMode}|${previewPaletteId || ''}|${paletteInverted ? 1 : 0}|${paletteFlipped ? 1 : 0}|${paletteDepth}|${workingPalette?.length || 0}:${firstPal}:${lastPal}`;
+      const isMeaningfulChange =
+        lastCrossfadeSourceRef.current !== null &&
+        (lastCrossfadeSourceRef.current !== sourceImageData || lastCrossfadeKeyRef.current !== crossfadeKey);
+      lastCrossfadeSourceRef.current = sourceImageData;
+      lastCrossfadeKeyRef.current = crossfadeKey;
+      if (
+        isMeaningfulChange &&
+        !isDraggingSlider &&
+        !isDraggingSplitter &&
+        !isWheelZoomingRef.current &&
+        !isPlaying &&
+        !isScrubbingTimeline &&
+        areAnimationsEnabled()
+      ) {
+        triggerCanvasCrossfade(canvas);
+      }
+
       if (width === fullWidth && height === fullHeight) {
         lastRenderedFullImageRef.current = finalImageData;
       }
       if (isOriginalView) {
         drawToCanvas(renderSource);
       } else if (showBeforeAfter) {
-        if (!compositeBufferRef.current || compositeBufferRef.current.length !== len) {
-          compositeBufferRef.current = new Uint8ClampedArray(len);
-        }
-        compositeBufferRef.current.set(finalImageData.data);
-        const comp = compositeBufferRef.current;
-        const splitX = Math.round(width * splitRatio);
-        const originalData = renderSource.data;
-        for (let y = 0; y < height; y++) {
-          const rowOffset = y * width;
-          for (let x = splitX; x < width; x++) {
-            const idx = (rowOffset + x) * 4;
-            comp[idx] = originalData[idx];
-            comp[idx + 1] = originalData[idx + 1];
-            comp[idx + 2] = originalData[idx + 2];
-            comp[idx + 3] = originalData[idx + 3];
+        if (!isAsciiActive && renderSource === sourceImageData && width === fullWidth && height === fullHeight && canvas.width > 0 && canvas.height > 0) {
+          if (canvas.width !== fullWidth && liveZoom >= 100) {
+            canvas.width = fullWidth;
+            canvas.height = fullHeight;
           }
+          const { dc, oc } = syncCompareCanvases(finalImageData, renderSource);
+          const ctx2 = canvas.getContext('2d');
+          if (ctx2) {
+            const ratio = splitRatioLiveRef.current;
+            const dstW = canvas.width;
+            const dstH = canvas.height;
+            const srcSplitX = Math.max(0, Math.min(dc.width, Math.round(dc.width * ratio)));
+            const dstSplitX = Math.max(0, Math.min(dstW, Math.round(dstW * ratio)));
+            ctx2.imageSmoothingEnabled = Boolean(highQualityZoom && dstW < fullWidth);
+            if (dstSplitX > 0 && srcSplitX > 0) {
+              ctx2.drawImage(dc, 0, 0, srcSplitX, dc.height, 0, 0, dstSplitX, dstH);
+            }
+            if (dstSplitX < dstW && srcSplitX < oc.width) {
+              ctx2.drawImage(oc, srcSplitX, 0, oc.width - srcSplitX, oc.height, dstSplitX, 0, dstW - dstSplitX, dstH);
+            }
+          }
+        } else {
+          if (!compositeBufferRef.current || compositeBufferRef.current.length !== len) {
+            compositeBufferRef.current = new Uint8ClampedArray(len);
+          }
+          compositeBufferRef.current.set(finalImageData.data);
+          const comp = compositeBufferRef.current;
+          const splitX = Math.round(width * splitRatioLiveRef.current);
+          const originalData = renderSource.data;
+          for (let y = 0; y < height; y++) {
+            const rowOffset = y * width;
+            for (let x = splitX; x < width; x++) {
+              const idx = (rowOffset + x) * 4;
+              comp[idx] = originalData[idx];
+              comp[idx + 1] = originalData[idx + 1];
+              comp[idx + 2] = originalData[idx + 2];
+              comp[idx + 3] = originalData[idx + 3];
+            }
+          }
+          drawToCanvas(new ImageData(comp as any, width, height));
         }
-        drawToCanvas(new ImageData(comp as any, width, height));
       } else {
         drawToCanvas(finalImageData);
       }
@@ -2590,7 +2989,8 @@ export const CenterViewport: React.FC = () => {
     setLastRenderMs,
     startDitherTimer,
     finishDitherTimer,
-    scheduleHideAnvil
+    scheduleHideAnvil,
+    triggerCanvasCrossfade
   ]);
 
   executeRenderPipelineRef.current = executeRenderPipeline;
@@ -2633,7 +3033,9 @@ export const CenterViewport: React.FC = () => {
 
     const drawToCanvas = (imgData: ImageData) => {
       if (width === fullWidth && height === fullHeight) {
-        lastRenderedFullImageRef.current = imgData;
+        if (!showBeforeAfter && !isOriginalView) {
+          lastRenderedFullImageRef.current = imgData;
+        }
         const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
         const maxAsciiScale = isPlaying ? 2 : 4;
         const maxDimensionScale = Math.min(
@@ -2725,28 +3127,15 @@ export const CenterViewport: React.FC = () => {
     if (isOriginalView) {
       drawToCanvas(new ImageData(new Uint8ClampedArray(sourceImageData.data), fullWidth, fullHeight));
     } else if (showBeforeAfter) {
-      if (!compositeBufferRef.current || compositeBufferRef.current.length !== len) {
-        compositeBufferRef.current = new Uint8ClampedArray(len);
+      if (canvas.width !== fullWidth && zoom >= 100) {
+        canvas.width = fullWidth;
+        canvas.height = fullHeight;
       }
-      compositeBufferRef.current.set(dithered.data);
-      const comp = compositeBufferRef.current;
-      const splitX = Math.round(width * splitRatio);
-      const originalData = sourceImageData.data;
-      for (let y = 0; y < height; y++) {
-        const rowOffset = y * width;
-        for (let x = splitX; x < width; x++) {
-          const idx = (rowOffset + x) * 4;
-          comp[idx] = originalData[idx];
-          comp[idx + 1] = originalData[idx + 1];
-          comp[idx + 2] = originalData[idx + 2];
-          comp[idx + 3] = originalData[idx + 3];
-        }
-      }
-      drawToCanvas(new ImageData(comp as any, width, height));
+      blitCompareSplit(splitRatio);
     } else {
       drawToCanvas(dithered);
     }
-  }, [showBeforeAfter, splitRatio, isOriginalView, sourceImageData, zoom, algorithmId, renderMode, asciiSettings, viewportPixelHandling, highQualityZoom, isWheelZooming]);
+  }, [showBeforeAfter, splitRatio, isOriginalView, sourceImageData, zoom, algorithmId, renderMode, asciiSettings, viewportPixelHandling, highQualityZoom, isWheelZooming, blitCompareSplit]);
 
   // Clean up slow dither & dwell timers on unmount
   useEffect(() => {
@@ -3419,70 +3808,116 @@ export const CenterViewport: React.FC = () => {
                 imageRendering: resolvedCanvasStyle.imageRendering,
               }}
             />
+            <canvas
+              ref={crossfadeCanvasRef}
+              className="canvas-crossfade-overlay"
+              aria-hidden="true"
+              style={{
+                display: 'none',
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                pointerEvents: 'none',
+                imageRendering: resolvedCanvasStyle.imageRendering,
+                opacity: 0,
+              }}
+            />
             {showSlowDitherAnvil && !sourceImageData && (
               <LoadingScreen
                 imageReplace
                 size={260}
               />
             )}
-            {!isOriginalView && showBeforeAfter && canvasRef.current && (
-              <>
-                <div
-                  className="compare-badge dithered before"
-                  style={{
-                    '--compare-badge-scale': cssZoomPct / Math.max(50, zoom)
-                  } as React.CSSProperties}
-                >
-                  Dithered
-                </div>
-                <div
-                  className="compare-badge original after"
-                  style={{
-                    '--compare-badge-scale': cssZoomPct / Math.max(50, zoom)
-                  } as React.CSSProperties}
-                >
-                  Original
-                </div>
-                <div
-                  className={`split-divider-overlay ${isDraggingSplitter ? 'dragging' : ''}`}
-                  style={{
-                    left: `${splitRatio * 100}%`,
-                    '--split-handle-scale': cssZoomPct / Math.max(50, zoom)
-                  } as React.CSSProperties}
-                  onMouseDown={(e) => { e.stopPropagation(); setIsDraggingSplitter(true); }}
-                >
-                  <div className="split-handle" data-df-control="compare-splitter" title="Drag to compare before and after">
-                    <svg
-                      width="20"
-                      height="48"
-                      viewBox="0 0 20 48"
-                      fill="none"
-                      xmlns="http://www.w3.org/2000/svg"
-                      className="split-handle-svg"
-                    >
-                      <rect
-                        x="0.75"
-                        y="0.75"
-                        width="18.5"
-                        height="46.5"
-                        rx="9.25"
-                        className="split-handle-bg"
-                      />
-                      {/* Serpentine Error Diffusion Signature Curve */}
-                      <path
-                        d="M12 17 C 7 20, 7 22, 10 24 C 13 26, 13 28, 8 31"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        className="split-handle-curve"
-                      />
-                    </svg>
-                  </div>
-                </div>
-              </>
-            )}
           </div>
+          );
+        })()}
+        {/* Unscaled 1:1 screen-space Compare UI layer — NEVER blurred or scaled by canvas zoom */}
+        {hasImage && sourceImageData && !isOriginalView && showBeforeAfter && (() => {
+          const leftOpacity = 1;
+          const rightOpacity = 1;
+          return (
+            <div ref={compareLayerRef} className="df-compare-layer" data-dragging={isDraggingSplitter ? 'true' : undefined}>
+              <div
+                ref={compareBadgeLeftRef}
+                className="compare-badge dithered before"
+                style={{ opacity: leftOpacity }}
+              >
+                <span className="compare-badge-dot dithered" aria-hidden="true" />
+                <span>Dithered</span>
+              </div>
+              <div
+                ref={compareBadgeRightRef}
+                className="compare-badge original after"
+                style={{ opacity: rightOpacity }}
+              >
+                <span className="compare-badge-dot original" aria-hidden="true" />
+                <span>Original</span>
+              </div>
+              <div
+                ref={splitDividerRef}
+                className={`split-divider-overlay ${isDraggingSplitter ? 'dragging' : ''}`}
+                data-centered={Math.abs(splitRatio - 0.5) < 0.004 ? 'true' : undefined}
+                style={{ left: `${splitRatio * 100}%` }}
+                onMouseDown={(e) => {
+                  if (e.button !== 0) return;
+                  e.stopPropagation();
+                  stopSplitAnimations();
+                  setIsDraggingSplitter(true);
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  animateSplitTo(0.5);
+                }}
+              >
+                <button
+                  ref={splitHandleRef}
+                  type="button"
+                  className="split-handle"
+                  data-df-control="compare-splitter"
+                  aria-label="Drag to compare before and after (double-click to center, arrow keys to nudge)"
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowLeft') {
+                      e.preventDefault();
+                      animateSplitTo(splitRatioLiveRef.current - (e.shiftKey ? 0.05 : 0.015));
+                    } else if (e.key === 'ArrowRight') {
+                      e.preventDefault();
+                      animateSplitTo(splitRatioLiveRef.current + (e.shiftKey ? 0.05 : 0.015));
+                    } else if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      animateSplitTo(0.5);
+                    }
+                  }}
+                >
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 18 18"
+                    fill="none"
+                    xmlns="http://www.w3.org/2000/svg"
+                    className="split-handle-svg"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M7 5.25L3.5 9L7 12.75"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="split-chevron-left"
+                    />
+                    <path
+                      d="M11 5.25L14.5 9L11 12.75"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="split-chevron-right"
+                    />
+                  </svg>
+                </button>
+              </div>
+            </div>
           );
         })()}
       </div>

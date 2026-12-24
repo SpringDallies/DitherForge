@@ -2703,6 +2703,10 @@
   justify-content: center;
 }
 
+:root[data-ui-skin="terminal"] .split-handle .split-handle-svg {
+  display: none;
+}
+
 :root[data-ui-skin="terminal"] .split-handle::after {
   content: '||';
   font-size: 11px;

@@ -3984,177 +3984,241 @@ pub fn run_floyd_steinberg(
 ) {
     let w = width as usize;
     let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
     let factor = (error_mult / 16.0) as f64;
+    let row_bytes = w * 4;
 
     if lut.is_tonal_ramp {
-        let mut row0 = vec![0.0f32; w];
-        let mut row1 = vec![0.0f32; w];
+        // Padded by 1 slot on each side (index x+1) to eliminate all inner-loop boundary checks
+        // and write unconditionally to next_err even on the last row (discarded after loop).
+        let stride = w + 2;
+        let mut row0 = vec![0.0f32; stride];
+        let mut row1 = vec![0.0f32; stride];
         let mut curr_err = &mut row0[..];
         let mut next_err = &mut row1[..];
 
-        for y in 0..h {
-            let is_odd = (y & 1) == 1;
-            let reverse = serpentine && is_odd;
-            let row_idx = y * w * 4;
+        if lut.palette_size == 2 {
+            let l0 = lut.sorted_luminances_f64[0];
+            let l1 = lut.sorted_luminances_f64[1];
+            let c0 = lut.raw_palette[lut.sorted_to_orig[0]];
+            let c1 = lut.raw_palette[lut.sorted_to_orig[1]];
+            let bias = (lut.threshold_bias as f64).clamp(0.05, 0.95);
+            let mid = l0 + (l1 - l0) * bias;
 
-            if !reverse {
-                for x in 0..w {
-                    let idx = row_idx + x * 4;
-                    let lum = 0.2126f64 * (input[idx] as f64)
-                        + 0.7152f64 * (input[idx + 1] as f64)
-                        + 0.0722f64 * (input[idx + 2] as f64);
-                    let cur_lum = (lum + curr_err[x] as f64).clamp(0.0, 255.0);
+            for y in 0..h {
+                let reverse = serpentine && ((y & 1) == 1);
+                let in_row = &input[y * row_bytes..(y + 1) * row_bytes];
+                let out_row = &mut out[y * row_bytes..(y + 1) * row_bytes];
 
-                    let chosen_idx = lut.quantize_lum_f64(cur_lum);
-                    let col = lut.raw_palette[chosen_idx];
-                    out[idx] = col[0];
-                    out[idx + 1] = col[1];
-                    out[idx + 2] = col[2];
-                    out[idx + 3] = input[idx + 3];
+                if !reverse {
+                    for x in 0..w {
+                        let i4 = x * 4;
+                        let ex = x + 1;
+                        let lum = 0.2126f64 * (in_row[i4] as f64)
+                            + 0.7152f64 * (in_row[i4 + 1] as f64)
+                            + 0.0722f64 * (in_row[i4 + 2] as f64);
+                        let cur_lum = (lum + curr_err[ex] as f64).clamp(0.0, 255.0);
 
-                    let chosen_lum = lut.luminances_f64[chosen_idx];
-                    let err = ((cur_lum - chosen_lum) * factor) as f32;
+                        let (col, chosen_lum) = if cur_lum <= l0 || (cur_lum < l1 && cur_lum < mid) {
+                            (c0, l0)
+                        } else {
+                            (c1, l1)
+                        };
+                        out_row[i4] = col[0];
+                        out_row[i4 + 1] = col[1];
+                        out_row[i4 + 2] = col[2];
+                        out_row[i4 + 3] = in_row[i4 + 3];
 
-                    if x + 1 < w {
-                        curr_err[x + 1] += err * 7.0;
+                        let err = ((cur_lum - chosen_lum) * factor) as f32;
+                        curr_err[ex + 1] += err * 7.0;
+                        next_err[ex - 1] += err * 3.0;
+                        next_err[ex] += err * 5.0;
+                        next_err[ex + 1] += err;
                     }
-                    if y + 1 < h {
-                        if x > 0 {
-                            next_err[x - 1] += err * 3.0;
-                        }
-                        next_err[x] += err * 5.0;
-                        if x + 1 < w {
-                            next_err[x + 1] += err * 1.0;
-                        }
-                    }
-                }
-            } else {
-                for x in (0..w).rev() {
-                    let idx = row_idx + x * 4;
-                    let lum = 0.2126f64 * (input[idx] as f64)
-                        + 0.7152f64 * (input[idx + 1] as f64)
-                        + 0.0722f64 * (input[idx + 2] as f64);
-                    let cur_lum = (lum + curr_err[x] as f64).clamp(0.0, 255.0);
+                } else {
+                    for x in (0..w).rev() {
+                        let i4 = x * 4;
+                        let ex = x + 1;
+                        let lum = 0.2126f64 * (in_row[i4] as f64)
+                            + 0.7152f64 * (in_row[i4 + 1] as f64)
+                            + 0.0722f64 * (in_row[i4 + 2] as f64);
+                        let cur_lum = (lum + curr_err[ex] as f64).clamp(0.0, 255.0);
 
-                    let chosen_idx = lut.quantize_lum_f64(cur_lum);
-                    let col = lut.raw_palette[chosen_idx];
-                    out[idx] = col[0];
-                    out[idx + 1] = col[1];
-                    out[idx + 2] = col[2];
-                    out[idx + 3] = input[idx + 3];
+                        let (col, chosen_lum) = if cur_lum <= l0 || (cur_lum < l1 && cur_lum < mid) {
+                            (c0, l0)
+                        } else {
+                            (c1, l1)
+                        };
+                        out_row[i4] = col[0];
+                        out_row[i4 + 1] = col[1];
+                        out_row[i4 + 2] = col[2];
+                        out_row[i4 + 3] = in_row[i4 + 3];
 
-                    let chosen_lum = lut.luminances_f64[chosen_idx];
-                    let err = ((cur_lum - chosen_lum) * factor) as f32;
-
-                    if x > 0 {
-                        curr_err[x - 1] += err * 7.0;
-                    }
-                    if y + 1 < h {
-                        if x + 1 < w {
-                            next_err[x + 1] += err * 3.0;
-                        }
-                        next_err[x] += err * 5.0;
-                        if x > 0 {
-                            next_err[x - 1] += err * 1.0;
-                        }
+                        let err = ((cur_lum - chosen_lum) * factor) as f32;
+                        curr_err[ex - 1] += err * 7.0;
+                        next_err[ex + 1] += err * 3.0;
+                        next_err[ex] += err * 5.0;
+                        next_err[ex - 1] += err;
                     }
                 }
+
+                curr_err.fill(0.0);
+                std::mem::swap(&mut curr_err, &mut next_err);
             }
+        } else {
+            let lums = &lut.luminances_f64;
+            let pal = &lut.raw_palette;
+            for y in 0..h {
+                let reverse = serpentine && ((y & 1) == 1);
+                let in_row = &input[y * row_bytes..(y + 1) * row_bytes];
+                let out_row = &mut out[y * row_bytes..(y + 1) * row_bytes];
 
-            curr_err.fill(0.0);
-            std::mem::swap(&mut curr_err, &mut next_err);
+                if !reverse {
+                    for x in 0..w {
+                        let i4 = x * 4;
+                        let ex = x + 1;
+                        let lum = 0.2126f64 * (in_row[i4] as f64)
+                            + 0.7152f64 * (in_row[i4 + 1] as f64)
+                            + 0.0722f64 * (in_row[i4 + 2] as f64);
+                        let cur_lum = (lum + curr_err[ex] as f64).clamp(0.0, 255.0);
+
+                        let chosen_idx = lut.quantize_lum_f64(cur_lum);
+                        let col = pal[chosen_idx];
+                        out_row[i4] = col[0];
+                        out_row[i4 + 1] = col[1];
+                        out_row[i4 + 2] = col[2];
+                        out_row[i4 + 3] = in_row[i4 + 3];
+
+                        let err = ((cur_lum - lums[chosen_idx]) * factor) as f32;
+                        curr_err[ex + 1] += err * 7.0;
+                        next_err[ex - 1] += err * 3.0;
+                        next_err[ex] += err * 5.0;
+                        next_err[ex + 1] += err;
+                    }
+                } else {
+                    for x in (0..w).rev() {
+                        let i4 = x * 4;
+                        let ex = x + 1;
+                        let lum = 0.2126f64 * (in_row[i4] as f64)
+                            + 0.7152f64 * (in_row[i4 + 1] as f64)
+                            + 0.0722f64 * (in_row[i4 + 2] as f64);
+                        let cur_lum = (lum + curr_err[ex] as f64).clamp(0.0, 255.0);
+
+                        let chosen_idx = lut.quantize_lum_f64(cur_lum);
+                        let col = pal[chosen_idx];
+                        out_row[i4] = col[0];
+                        out_row[i4 + 1] = col[1];
+                        out_row[i4 + 2] = col[2];
+                        out_row[i4 + 3] = in_row[i4 + 3];
+
+                        let err = ((cur_lum - lums[chosen_idx]) * factor) as f32;
+                        curr_err[ex - 1] += err * 7.0;
+                        next_err[ex + 1] += err * 3.0;
+                        next_err[ex] += err * 5.0;
+                        next_err[ex - 1] += err;
+                    }
+                }
+
+                curr_err.fill(0.0);
+                std::mem::swap(&mut curr_err, &mut next_err);
+            }
         }
     } else {
-        let mut row0 = vec![0.0f32; w * 3];
-        let mut row1 = vec![0.0f32; w * 3];
+        // Hoist 3D Redmean LUT slice once outside the pixel loop (zero OnceLock check per pixel).
+        // Padded by 1 RGB triplet on each side to eliminate all inner-loop boundary checks.
+        let table = lut.table();
+        let stride = (w + 2) * 3;
+        let mut row0 = vec![0.0f32; stride];
+        let mut row1 = vec![0.0f32; stride];
         let mut curr_err = &mut row0[..];
         let mut next_err = &mut row1[..];
         let max_err = 128.0f64;
 
         for y in 0..h {
-            let is_odd = (y & 1) == 1;
-            let reverse = serpentine && is_odd;
-            let row_idx = y * w * 4;
+            let reverse = serpentine && ((y & 1) == 1);
+            let in_row = &input[y * row_bytes..(y + 1) * row_bytes];
+            let out_row = &mut out[y * row_bytes..(y + 1) * row_bytes];
 
             if !reverse {
                 for x in 0..w {
-                    let idx = row_idx + x * 4;
-                    let x3 = x * 3;
+                    let i4 = x * 4;
+                    let e3 = (x + 1) * 3;
 
-                    let r = (input[idx] as f64 + curr_err[x3] as f64).clamp(0.0, 255.0);
-                    let g = (input[idx + 1] as f64 + curr_err[x3 + 1] as f64).clamp(0.0, 255.0);
-                    let b = (input[idx + 2] as f64 + curr_err[x3 + 2] as f64).clamp(0.0, 255.0);
+                    let r = (in_row[i4] as f64 + curr_err[e3] as f64).clamp(0.0, 255.0);
+                    let g = (in_row[i4 + 1] as f64 + curr_err[e3 + 1] as f64).clamp(0.0, 255.0);
+                    let b = (in_row[i4 + 2] as f64 + curr_err[e3 + 2] as f64).clamp(0.0, 255.0);
 
-                    let matched = lut.inline_match_f64(r, g, b);
-                    out[idx] = matched[0];
-                    out[idx + 1] = matched[1];
-                    out[idx + 2] = matched[2];
-                    out[idx + 3] = input[idx + 3];
+                    // Exact equivalent of (v.round() as i32 >> 3).clamp(0, 31) for v in [0.0, 255.0]
+                    let ir = ((r + 0.5) as usize) >> 3;
+                    let ig = ((g + 0.5) as usize) >> 3;
+                    let ib = ((b + 0.5) as usize) >> 3;
+                    let t_idx = ((ir << 10) | (ig << 5) | ib) * 3;
+                    let mr = table[t_idx];
+                    let mg = table[t_idx + 1];
+                    let mb = table[t_idx + 2];
 
-                    let err_r = ((r - matched[0] as f64).clamp(-max_err, max_err) * factor) as f32;
-                    let err_g = ((g - matched[1] as f64).clamp(-max_err, max_err) * factor) as f32;
-                    let err_b = ((b - matched[2] as f64).clamp(-max_err, max_err) * factor) as f32;
+                    out_row[i4] = mr;
+                    out_row[i4 + 1] = mg;
+                    out_row[i4 + 2] = mb;
+                    out_row[i4 + 3] = in_row[i4 + 3];
 
-                    if x + 1 < w {
-                        curr_err[x3 + 3] += err_r * 7.0;
-                        curr_err[x3 + 4] += err_g * 7.0;
-                        curr_err[x3 + 5] += err_b * 7.0;
-                    }
-                    if y + 1 < h {
-                        if x > 0 {
-                            next_err[x3 - 3] += err_r * 3.0;
-                            next_err[x3 - 2] += err_g * 3.0;
-                            next_err[x3 - 1] += err_b * 3.0;
-                        }
-                        next_err[x3] += err_r * 5.0;
-                        next_err[x3 + 1] += err_g * 5.0;
-                        next_err[x3 + 2] += err_b * 5.0;
-                        if x + 1 < w {
-                            next_err[x3 + 3] += err_r * 1.0;
-                            next_err[x3 + 4] += err_g * 1.0;
-                            next_err[x3 + 5] += err_b * 1.0;
-                        }
-                    }
+                    let err_r = ((r - mr as f64).clamp(-max_err, max_err) * factor) as f32;
+                    let err_g = ((g - mg as f64).clamp(-max_err, max_err) * factor) as f32;
+                    let err_b = ((b - mb as f64).clamp(-max_err, max_err) * factor) as f32;
+
+                    curr_err[e3 + 3] += err_r * 7.0;
+                    curr_err[e3 + 4] += err_g * 7.0;
+                    curr_err[e3 + 5] += err_b * 7.0;
+                    next_err[e3 - 3] += err_r * 3.0;
+                    next_err[e3 - 2] += err_g * 3.0;
+                    next_err[e3 - 1] += err_b * 3.0;
+                    next_err[e3] += err_r * 5.0;
+                    next_err[e3 + 1] += err_g * 5.0;
+                    next_err[e3 + 2] += err_b * 5.0;
+                    next_err[e3 + 3] += err_r;
+                    next_err[e3 + 4] += err_g;
+                    next_err[e3 + 5] += err_b;
                 }
             } else {
                 for x in (0..w).rev() {
-                    let idx = row_idx + x * 4;
-                    let x3 = x * 3;
+                    let i4 = x * 4;
+                    let e3 = (x + 1) * 3;
 
-                    let r = (input[idx] as f64 + curr_err[x3] as f64).clamp(0.0, 255.0);
-                    let g = (input[idx + 1] as f64 + curr_err[x3 + 1] as f64).clamp(0.0, 255.0);
-                    let b = (input[idx + 2] as f64 + curr_err[x3 + 2] as f64).clamp(0.0, 255.0);
+                    let r = (in_row[i4] as f64 + curr_err[e3] as f64).clamp(0.0, 255.0);
+                    let g = (in_row[i4 + 1] as f64 + curr_err[e3 + 1] as f64).clamp(0.0, 255.0);
+                    let b = (in_row[i4 + 2] as f64 + curr_err[e3 + 2] as f64).clamp(0.0, 255.0);
 
-                    let matched = lut.inline_match_f64(r, g, b);
-                    out[idx] = matched[0];
-                    out[idx + 1] = matched[1];
-                    out[idx + 2] = matched[2];
-                    out[idx + 3] = input[idx + 3];
+                    let ir = ((r + 0.5) as usize) >> 3;
+                    let ig = ((g + 0.5) as usize) >> 3;
+                    let ib = ((b + 0.5) as usize) >> 3;
+                    let t_idx = ((ir << 10) | (ig << 5) | ib) * 3;
+                    let mr = table[t_idx];
+                    let mg = table[t_idx + 1];
+                    let mb = table[t_idx + 2];
 
-                    let err_r = ((r - matched[0] as f64).clamp(-max_err, max_err) * factor) as f32;
-                    let err_g = ((g - matched[1] as f64).clamp(-max_err, max_err) * factor) as f32;
-                    let err_b = ((b - matched[2] as f64).clamp(-max_err, max_err) * factor) as f32;
+                    out_row[i4] = mr;
+                    out_row[i4 + 1] = mg;
+                    out_row[i4 + 2] = mb;
+                    out_row[i4 + 3] = in_row[i4 + 3];
 
-                    if x > 0 {
-                        curr_err[x3 - 3] += err_r * 7.0;
-                        curr_err[x3 - 2] += err_g * 7.0;
-                        curr_err[x3 - 1] += err_b * 7.0;
-                    }
-                    if y + 1 < h {
-                        if x + 1 < w {
-                            next_err[x3 + 3] += err_r * 3.0;
-                            next_err[x3 + 4] += err_g * 3.0;
-                            next_err[x3 + 5] += err_b * 3.0;
-                        }
-                        next_err[x3] += err_r * 5.0;
-                        next_err[x3 + 1] += err_g * 5.0;
-                        next_err[x3 + 2] += err_b * 5.0;
-                        if x > 0 {
-                            next_err[x3 - 3] += err_r * 1.0;
-                            next_err[x3 - 2] += err_g * 1.0;
-                            next_err[x3 - 1] += err_b * 1.0;
-                        }
-                    }
+                    let err_r = ((r - mr as f64).clamp(-max_err, max_err) * factor) as f32;
+                    let err_g = ((g - mg as f64).clamp(-max_err, max_err) * factor) as f32;
+                    let err_b = ((b - mb as f64).clamp(-max_err, max_err) * factor) as f32;
+
+                    curr_err[e3 - 3] += err_r * 7.0;
+                    curr_err[e3 - 2] += err_g * 7.0;
+                    curr_err[e3 - 1] += err_b * 7.0;
+                    next_err[e3 + 3] += err_r * 3.0;
+                    next_err[e3 + 4] += err_g * 3.0;
+                    next_err[e3 + 5] += err_b * 3.0;
+                    next_err[e3] += err_r * 5.0;
+                    next_err[e3 + 1] += err_g * 5.0;
+                    next_err[e3 + 2] += err_b * 5.0;
+                    next_err[e3 - 3] += err_r;
+                    next_err[e3 - 2] += err_g;
+                    next_err[e3 - 1] += err_b;
                 }
             }
 

@@ -606,13 +606,23 @@ export const CenterViewport: React.FC = () => {
     lastTime: number;
   } | null>(null);
 
+  const isWheelZoomingRef = useRef(false);
+
   const cancelSmoothZoom = useCallback(() => {
     const s = smoothZoomRef.current;
-    if (s && s.rafId !== null) {
-      cancelAnimationFrame(s.rafId);
+    if (s) {
+      if (s.rafId !== null) {
+        cancelAnimationFrame(s.rafId);
+      }
+      smoothZoomRef.current = null;
+      const finalZoom = Math.max(10, Math.min(3200, Math.round(s.curZoom)));
+      const finalPanX = Math.round(s.curPanX);
+      const finalPanY = Math.round(s.curPanY);
+      panRef.current = { x: finalPanX, y: finalPanY };
+      setZoom(finalZoom);
+      setPan(finalPanX, finalPanY);
     }
-    smoothZoomRef.current = null;
-  }, []);
+  }, [setZoom, setPan]);
   const isRenderingFrameRef = useRef(false);
   const timecodeCurrentRef = useRef<HTMLSpanElement | null>(null);
   const lastRenderedFullImageRef = useRef<ImageData | null>(null);
@@ -1287,10 +1297,19 @@ export const CenterViewport: React.FC = () => {
       smoothing: number
     ) => {
       const state = useAppStore.getState();
-      setIsWheelZooming(true);
+      if (!isWheelZoomingRef.current) {
+        isWheelZoomingRef.current = true;
+        setIsWheelZooming(true);
+      }
       if (wheelZoomTimeoutRef.current) {
         clearTimeout(wheelZoomTimeoutRef.current);
       }
+
+      const applyStageTransform = (px: number, py: number, z: number) => {
+        if (stageRef.current) {
+          stageRef.current.style.transform = `translate3d(${px}px, ${py}px, 0) scale(${z / 100})`;
+        }
+      };
 
       if (eased) {
         const current = smoothZoomRef.current;
@@ -1329,15 +1348,18 @@ export const CenterViewport: React.FC = () => {
               Math.abs(s.targetPanY - s.curPanY) < 0.5;
 
             if (done) {
+              applyStageTransform(s.targetPanX, s.targetPanY, s.targetZoom);
+              panRef.current = { x: s.targetPanX, y: s.targetPanY };
+              smoothZoomRef.current = null;
+              isWheelZoomingRef.current = false;
               setZoom(s.targetZoom);
               setPan(s.targetPanX, s.targetPanY);
-              smoothZoomRef.current = null;
               setIsWheelZooming(false);
               return;
             }
 
-            setZoom(Math.round(s.curZoom));
-            setPan(Math.round(s.curPanX), Math.round(s.curPanY));
+            // Pure GPU transform update — zero React re-renders during smooth zoom glide
+            applyStageTransform(s.curPanX, s.curPanY, s.curZoom);
             s.rafId = requestAnimationFrame(stepSmoothZoom);
           };
 
@@ -1346,13 +1368,16 @@ export const CenterViewport: React.FC = () => {
 
         wheelZoomTimeoutRef.current = window.setTimeout(() => {
           if (!smoothZoomRef.current) {
+            isWheelZoomingRef.current = false;
             setIsWheelZooming(false);
           }
           wheelZoomTimeoutRef.current = null;
         }, 180);
       } else {
         cancelSmoothZoom();
+        applyStageTransform(newPanX, newPanY, newZoom);
         wheelZoomTimeoutRef.current = window.setTimeout(() => {
+          isWheelZoomingRef.current = false;
           setIsWheelZooming(false);
           wheelZoomTimeoutRef.current = null;
         }, 80);
@@ -1389,8 +1414,10 @@ export const CenterViewport: React.FC = () => {
 
         if (stageRef.current) {
           const stageRect = stageRef.current.getBoundingClientRect();
-          unpannedStageCenterX = (stageRect.left + stageRect.width / 2) - state.panX;
-          unpannedStageCenterY = (stageRect.top + stageRect.height / 2) - state.panY;
+          const curPx = activeSmooth ? activeSmooth.curPanX : state.panX;
+          const curPy = activeSmooth ? activeSmooth.curPanY : state.panY;
+          unpannedStageCenterX = (stageRect.left + stageRect.width / 2) - curPx;
+          unpannedStageCenterY = (stageRect.top + stageRect.height / 2) - curPy;
         } else {
           const rect = container.getBoundingClientRect();
           const padRight = state.sidebarWidth + 14;
@@ -1439,7 +1466,10 @@ export const CenterViewport: React.FC = () => {
         return;
       }
 
-      setIsWheelZooming(true);
+      if (!isWheelZoomingRef.current) {
+        isWheelZoomingRef.current = true;
+        setIsWheelZooming(true);
+      }
       if (wheelZoomTimeoutRef.current) {
         clearTimeout(wheelZoomTimeoutRef.current);
       }
@@ -1480,15 +1510,21 @@ export const CenterViewport: React.FC = () => {
             Math.abs(s.targetPanY - s.curPanY) < 0.5;
 
           if (done) {
+            if (stageRef.current) {
+              stageRef.current.style.transform = `translate3d(${s.targetPanX}px, ${s.targetPanY}px, 0) scale(${s.targetZoom / 100})`;
+            }
+            panRef.current = { x: s.targetPanX, y: s.targetPanY };
+            smoothZoomRef.current = null;
+            isWheelZoomingRef.current = false;
             setZoom(s.targetZoom);
             setPan(s.targetPanX, s.targetPanY);
-            smoothZoomRef.current = null;
             setIsWheelZooming(false);
             return;
           }
 
-          setZoom(Math.round(s.curZoom));
-          setPan(Math.round(s.curPanX), Math.round(s.curPanY));
+          if (stageRef.current) {
+            stageRef.current.style.transform = `translate3d(${s.curPanX}px, ${s.curPanY}px, 0) scale(${s.curZoom / 100})`;
+          }
           s.rafId = requestAnimationFrame(stepSmoothZoom);
         };
 
@@ -1497,6 +1533,7 @@ export const CenterViewport: React.FC = () => {
 
       wheelZoomTimeoutRef.current = window.setTimeout(() => {
         if (!smoothZoomRef.current) {
+          isWheelZoomingRef.current = false;
           setIsWheelZooming(false);
         }
         wheelZoomTimeoutRef.current = null;

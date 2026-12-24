@@ -265,6 +265,8 @@ interface SettingsDialogProps {
   onClose: () => void;
 }
 
+const EMPTY_DEV_LOGS: Array<{ level: 'info' | 'warn' | 'error'; category: string; msg: string; time: string; durationMs?: number }> = [];
+
 export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
   const [settings, setSettings] = useState<DitherForgeSettings>(getStoredSettings);
   const [purgeMsg, setPurgeMsg] = useState<string | null>(null);
@@ -272,10 +274,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
   const [showDevLogs, setShowDevLogs] = useState<boolean>(false);
   const [openSettingMenu, setOpenSettingMenu] = useState<string | null>(null);
 
-  const activeBackend = useAppStore((state) => state.activeBackend);
-  const backendError = useAppStore((state) => state.backendError);
-  const lastRenderMs = useAppStore((state) => state.lastRenderMs);
-  const devLogs = useAppStore((state) => state.devLogs);
+  const activeBackend = useAppStore((state) => (isOpen ? state.activeBackend : 'rust'));
+  const backendError = useAppStore((state) => (isOpen ? state.backendError : null));
+  const lastRenderMs = useAppStore((state) => (isOpen ? state.lastRenderMs : 0));
+  const devLogs = useAppStore((state) => (isOpen && showDevLogs ? state.devLogs : EMPTY_DEV_LOGS));
   const clearDevLogs = useAppStore((state) => state.clearDevLogs);
   const addDevLog = useAppStore((state) => state.addDevLog);
   const [logFilter, setLogFilter] = useState<Record<string, boolean>>({
@@ -299,9 +301,9 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose 
     return () => window.removeEventListener('ditherforge_settings_changed', syncSettings);
   }, []);
 
-  const filteredLogs = devLogs.filter((entry) => logFilter[entry.category] !== false);
+  const filteredLogs = isOpen && showDevLogs ? devLogs.filter((entry) => logFilter[entry.category] !== false) : EMPTY_DEV_LOGS;
 
-  const availableCategories = [...new Set(devLogs.map((e) => e.category))];
+  const availableCategories = isOpen && showDevLogs ? [...new Set(devLogs.map((e) => e.category))] : [];
 
   useEffect(() => {
     if (isOpen) {

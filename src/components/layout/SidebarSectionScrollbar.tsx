@@ -246,8 +246,16 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
     const maxScroll = Math.max(0, wrapper.scrollHeight - wrapper.clientHeight);
     const stage = wrapper.parentElement;
     if (stage && stage.classList.contains('sidebar-scroll-stage')) {
-      stage.toggleAttribute('data-edge-top', wrapper.scrollTop > 1);
-      stage.toggleAttribute('data-edge-bottom', maxScroll > 1 && wrapper.scrollTop < maxScroll - 1);
+      const nextTop = wrapper.scrollTop > 1;
+      const nextBottom = maxScroll > 1 && wrapper.scrollTop < maxScroll - 1;
+      if (edgeTopRef.current !== nextTop) {
+        edgeTopRef.current = nextTop;
+        stage.toggleAttribute('data-edge-top', nextTop);
+      }
+      if (edgeBottomRef.current !== nextBottom) {
+        edgeBottomRef.current = nextBottom;
+        stage.toggleAttribute('data-edge-bottom', nextBottom);
+      }
     }
     targetProgressRef.current = maxScroll > 0 ? Math.max(0, Math.min(1, wrapper.scrollTop / maxScroll)) : 0;
     if (visibleRef.current || isDraggingRef.current) {
@@ -274,8 +282,16 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
 
     const stage = wrapper.parentElement;
     if (stage && stage.classList.contains('sidebar-scroll-stage')) {
-      stage.toggleAttribute('data-edge-top', overflows && wrapper.scrollTop > 1);
-      stage.toggleAttribute('data-edge-bottom', overflows && wrapper.scrollTop < maxScroll - 1);
+      const nextTop = overflows && wrapper.scrollTop > 1;
+      const nextBottom = overflows && wrapper.scrollTop < maxScroll - 1;
+      if (edgeTopRef.current !== nextTop) {
+        edgeTopRef.current = nextTop;
+        stage.toggleAttribute('data-edge-top', nextTop);
+      }
+      if (edgeBottomRef.current !== nextBottom) {
+        edgeBottomRef.current = nextBottom;
+        stage.toggleAttribute('data-edge-bottom', nextBottom);
+      }
     }
 
     if (!overflows) {
@@ -337,6 +353,8 @@ export const SidebarSectionScrollbar: React.FC<SidebarSectionScrollbarProps> = (
 
   const boundWrapperRef = useRef<HTMLDivElement | null>(null);
   const boundContentRef = useRef<HTMLDivElement | null>(null);
+  const edgeTopRef = useRef<boolean | null>(null);
+  const edgeBottomRef = useRef<boolean | null>(null);
   const [domNonce, setDomNonce] = useState(0);
 
   // Re-attach scroll/wheel listeners and observers if the DOM nodes are swapped (e.g., HMR)

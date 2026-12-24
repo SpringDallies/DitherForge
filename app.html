@@ -65,8 +65,6 @@
   <script>
     (function() {
       try {
-        var theme = localStorage.getItem('ditherforge_theme') || 'dark_pro';
-        document.documentElement.setAttribute('data-theme', theme);
         var themeBgMap = {
           'light_pro': '#DDDDE3',
           'dark_pro': '#0D0E11',
@@ -83,6 +81,9 @@
           'solarized_dark': '#002B36',
           'one_dark': '#21252B'
         };
+        var rawTheme = localStorage.getItem('ditherforge_theme');
+        var theme = (rawTheme && themeBgMap[rawTheme]) ? rawTheme : 'dark_pro';
+        document.documentElement.setAttribute('data-theme', theme);
         var bg = themeBgMap[theme] || '#333333';
         document.documentElement.style.setProperty('--bg', bg);
         document.documentElement.style.backgroundColor = bg;

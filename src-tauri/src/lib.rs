@@ -10,6 +10,7 @@ pub mod palette;
 use algorithms::{apply_algorithm_raw_params, RawAlgorithmParams};
 use effects::{apply_effect_stack_raw, PostEffect};
 use image::ImageReader;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 
@@ -242,18 +243,18 @@ pub fn rotate_hue_hsv_buffer(data: &mut [u8], deg: f32) {
         return;
     }
     let inv60 = 1.0 / 60.0;
-    for chunk in data.chunks_exact_mut(4) {
+    let process_px = |chunk: &mut [u8]| {
         let r = chunk[0];
         let g = chunk[1];
         let b = chunk[2];
         if r == g && g == b {
-            continue;
+            return;
         }
         let max = r.max(g).max(b);
         let min = r.min(g).min(b);
         let delta = (max - min) as f32;
         if delta == 0.0 {
-            continue;
+            return;
         }
         let rf = r as f32;
         let gf = g as f32;
@@ -279,6 +280,11 @@ pub fn rotate_hue_hsv_buffer(data: &mut [u8], deg: f32) {
             4 => { chunk[0] = t; chunk[1] = p; chunk[2] = max; }
             _ => { chunk[0] = max; chunk[1] = p; chunk[2] = q; }
         }
+    };
+    if data.len() >= 128_000 * 4 {
+        data.par_chunks_exact_mut(4).for_each(process_px);
+    } else {
+        data.chunks_exact_mut(4).for_each(process_px);
     }
 }
 
@@ -307,10 +313,18 @@ pub fn apply_raw_pre_adjustments(
                 }
                 tone_lut[v] = val.round().clamp(0.0, 255.0) as u8;
             }
-            for chunk in data.chunks_exact_mut(4) {
-                chunk[0] = tone_lut[chunk[0] as usize];
-                chunk[1] = tone_lut[chunk[1] as usize];
-                chunk[2] = tone_lut[chunk[2] as usize];
+            if data.len() >= 128_000 * 4 {
+                data.par_chunks_exact_mut(4).for_each(|chunk| {
+                    chunk[0] = tone_lut[chunk[0] as usize];
+                    chunk[1] = tone_lut[chunk[1] as usize];
+                    chunk[2] = tone_lut[chunk[2] as usize];
+                });
+            } else {
+                for chunk in data.chunks_exact_mut(4) {
+                    chunk[0] = tone_lut[chunk[0] as usize];
+                    chunk[1] = tone_lut[chunk[1] as usize];
+                    chunk[2] = tone_lut[chunk[2] as usize];
+                }
             }
         } else {
             let mut cb_lut = [0.0f32; 256];
@@ -325,7 +339,7 @@ pub fn apply_raw_pre_adjustments(
                 }
                 gamma_lut[v] = val.round().clamp(0.0, 255.0) as u8;
             }
-            for chunk in data.chunks_exact_mut(4) {
+            let process_px = |chunk: &mut [u8]| {
                 let r = cb_lut[chunk[0] as usize];
                 let g = cb_lut[chunk[1] as usize];
                 let b = cb_lut[chunk[2] as usize];
@@ -336,6 +350,11 @@ pub fn apply_raw_pre_adjustments(
                 chunk[0] = gamma_lut[nr];
                 chunk[1] = gamma_lut[ng];
                 chunk[2] = gamma_lut[nb];
+            };
+            if data.len() >= 128_000 * 4 {
+                data.par_chunks_exact_mut(4).for_each(process_px);
+            } else {
+                data.chunks_exact_mut(4).for_each(process_px);
             }
         }
     }
@@ -375,14 +394,20 @@ pub fn apply_raw_temporal_noise(
     match pat.as_str() {
         "grain" => {
             let seed = frame_idx.wrapping_mul(1274126177);
-            for y in 0..h {
-                for x in 0..w {
-                    let idx = (y * w + x) * 4;
-                    let n = (hash(x as u32, y as u32, seed) - 0.5) * amt * 2.0;
-                    data[idx] = (data[idx] as f32 + n).clamp(0.0, 255.0) as u8;
-                    data[idx + 1] = (data[idx + 1] as f32 + n).clamp(0.0, 255.0) as u8;
-                    data[idx + 2] = (data[idx + 2] as f32 + n).clamp(0.0, 255.0) as u8;
+            let row_bytes = w * 4;
+            let do_row = |(y, row): (usize, &mut [u8])| {
+                let yu = y as u32;
+                for (x, px) in row.chunks_exact_mut(4).enumerate() {
+                    let n = (hash(x as u32, yu, seed) - 0.5) * amt * 2.0;
+                    px[0] = (px[0] as f32 + n).clamp(0.0, 255.0) as u8;
+                    px[1] = (px[1] as f32 + n).clamp(0.0, 255.0) as u8;
+                    px[2] = (px[2] as f32 + n).clamp(0.0, 255.0) as u8;
                 }
+            };
+            if w * h >= 128_000 {
+                data.par_chunks_exact_mut(row_bytes).enumerate().for_each(do_row);
+            } else {
+                data.chunks_exact_mut(row_bytes).enumerate().for_each(do_row);
             }
         }
         "static" => {
@@ -504,8 +529,48 @@ pub fn execute_binary_frame(header: &BinaryProcessHeader, pixel_data: &[u8]) -> 
             expected_pixel_bytes, header.width, header.height, pixel_data.len()
         ));
     }
-
     let mut out_bytes = vec![0u8; expected_pixel_bytes];
+    let has_effects = !header.effect_stack.is_empty() && header.effect_stack.iter().any(|e| e.enabled);
+    execute_binary_frame_core(header, pixel_data, &mut out_bytes, None)?;
+    if has_effects {
+        apply_effect_stack_raw(header.width, header.height, &mut out_bytes, &header.effect_stack);
+    }
+    Ok(out_bytes)
+}
+
+/// Zero-allocation-output variant that writes directly into a caller-supplied RGBA buffer.
+/// `temporal_seed_override` lets batch callers vary frame seed without cloning `header`.
+pub fn execute_binary_frame_into(
+    header: &BinaryProcessHeader,
+    pixel_data: &[u8],
+    out_bytes: &mut [u8],
+    temporal_seed_override: Option<u32>,
+) -> Result<(), String> {
+    validate_image_dimensions(header.width, header.height)?;
+    let expected_pixel_bytes = (header.width as usize) * (header.height as usize) * 4;
+    if pixel_data.len() != expected_pixel_bytes || out_bytes.len() != expected_pixel_bytes {
+        return Err(format!(
+            "Pixel buffer size mismatch: expected {} bytes for {}x{} RGBA, got in={} out={}",
+            expected_pixel_bytes, header.width, header.height, pixel_data.len(), out_bytes.len()
+        ));
+    }
+    let has_effects = !header.effect_stack.is_empty() && header.effect_stack.iter().any(|e| e.enabled);
+    execute_binary_frame_core(header, pixel_data, out_bytes, temporal_seed_override)?;
+    if has_effects {
+        let mut tmp = out_bytes.to_vec();
+        apply_effect_stack_raw(header.width, header.height, &mut tmp, &header.effect_stack);
+        out_bytes.copy_from_slice(&tmp);
+    }
+    Ok(())
+}
+
+fn execute_binary_frame_core(
+    header: &BinaryProcessHeader,
+    pixel_data: &[u8],
+    out_bytes: &mut [u8],
+    temporal_seed_override: Option<u32>,
+) -> Result<(), String> {
+    let temporal_seed = temporal_seed_override.unwrap_or_else(|| header.temporal_seed.unwrap_or(0));
     let parsed_matrix_size = header.matrix_size.as_ref().and_then(|v| {
         if let Some(n) = v.as_i64() {
             Some(n as usize)
@@ -526,7 +591,7 @@ pub fn execute_binary_frame(header: &BinaryProcessHeader, pixel_data: &[u8]) -> 
         scale: header.scale.unwrap_or(1.0),
         diffusion_strength: header.diffusion_strength.unwrap_or(1.0),
         serpentine: header.serpentine,
-        temporal_seed: header.temporal_seed.unwrap_or(0),
+        temporal_seed,
         matrix_size: parsed_matrix_size,
         warp_intensity: header.warp_intensity,
         dot_size: header.dot_size,
@@ -637,31 +702,26 @@ pub fn execute_binary_frame(header: &BinaryProcessHeader, pixel_data: &[u8]) -> 
         && !is_self_handled
         && noise_amt > 0.001;
     if algo_norm == "none" {
-        let mut out_bytes = pixel_data.to_vec();
+        out_bytes.copy_from_slice(pixel_data);
         if has_tweaks {
-            apply_raw_pre_adjustments(&mut out_bytes, b, c, s, g, hue);
+            apply_raw_pre_adjustments(out_bytes, b, c, s, g, hue);
         }
         if has_temporal {
             apply_raw_temporal_noise(
-                &mut out_bytes,
+                out_bytes,
                 header.width,
                 header.height,
                 temp_pat,
-                header.temporal_seed.unwrap_or(0),
+                temporal_seed,
                 temp_int,
                 temp_spd,
             );
         }
-        if !header.effect_stack.is_empty() {
-            apply_effect_stack_raw(header.width, header.height, &mut out_bytes, &header.effect_stack);
-        }
-        return Ok(out_bytes);
+        return Ok(());
     }
 
     // Single in-place working buffer (eliminates double heap allocation when both tweaks and jitter are active)
     let working_buf: Option<Vec<u8>>;
-
-    let temporal_seed = header.temporal_seed.unwrap_or(0);
     let needs_jitter = temporal_seed > 0
         && !is_self_handled
         && header.temporal_pattern.as_deref().unwrap_or("none") == "none"
@@ -680,17 +740,29 @@ pub fn execute_binary_frame(header: &BinaryProcessHeader, pixel_data: &[u8]) -> 
                 header.width,
                 header.height,
                 temp_pat,
-                header.temporal_seed.unwrap_or(0),
+                temporal_seed,
                 temp_int,
                 temp_spd,
             );
         }
         if has_lum_shift {
             let shift = (50.0 - lum_threshold) * 4.0;
-            for chunk in modified.chunks_exact_mut(4) {
-                chunk[0] = (chunk[0] as f32 + shift).round().clamp(0.0, 255.0) as u8;
-                chunk[1] = (chunk[1] as f32 + shift).round().clamp(0.0, 255.0) as u8;
-                chunk[2] = (chunk[2] as f32 + shift).round().clamp(0.0, 255.0) as u8;
+            let mut shift_lut = [0u8; 256];
+            for v in 0..256 {
+                shift_lut[v] = (v as f32 + shift).round().clamp(0.0, 255.0) as u8;
+            }
+            if modified.len() >= 128_000 * 4 {
+                modified.par_chunks_exact_mut(4).for_each(|chunk| {
+                    chunk[0] = shift_lut[chunk[0] as usize];
+                    chunk[1] = shift_lut[chunk[1] as usize];
+                    chunk[2] = shift_lut[chunk[2] as usize];
+                });
+            } else {
+                for chunk in modified.chunks_exact_mut(4) {
+                    chunk[0] = shift_lut[chunk[0] as usize];
+                    chunk[1] = shift_lut[chunk[1] as usize];
+                    chunk[2] = shift_lut[chunk[2] as usize];
+                }
             }
         }
         if has_pre_noise {
@@ -699,7 +771,7 @@ pub fn execute_binary_frame(header: &BinaryProcessHeader, pixel_data: &[u8]) -> 
                 header.width,
                 header.height,
                 "grain",
-                header.temporal_seed.unwrap_or(0),
+                temporal_seed,
                 noise_amt * 0.5,
                 1.0,
             );
@@ -707,21 +779,27 @@ pub fn execute_binary_frame(header: &BinaryProcessHeader, pixel_data: &[u8]) -> 
         if needs_jitter {
             let w = header.width as usize;
             let h = header.height as usize;
-            for y in 0..h {
-                for x in 0..w {
-                    let idx = (y * w + x) * 4;
-                    let hash_val = (((x as u32)
+            let seed_term = temporal_seed.wrapping_mul(13);
+            let row_bytes = w * 4;
+            let do_row = |(y, row): (usize, &mut [u8])| {
+                let y_term = (y as u32).wrapping_mul(97).wrapping_add(seed_term);
+                for (x, px) in row.chunks_exact_mut(4).enumerate() {
+                    let h16 = (x as u32)
                         .wrapping_mul(37)
-                        .wrapping_add((y as u32).wrapping_mul(97))
-                        .wrapping_add(temporal_seed.wrapping_mul(13))
-                        .wrapping_mul(2654435761))
-                        >> 16) as f32
-                        / 65536.0;
-                    let jitter: i8 = ((hash_val * 2.0 - 1.0) * 3.0) as i8;
-                    modified[idx] = modified[idx].saturating_add_signed(jitter);
-                    modified[idx + 1] = modified[idx + 1].saturating_add_signed(jitter);
-                    modified[idx + 2] = modified[idx + 2].saturating_add_signed(jitter);
+                        .wrapping_add(y_term)
+                        .wrapping_mul(2654435761)
+                        >> 16;
+                    // Exact equivalent of (((h16 / 65536.0) * 2.0 - 1.0) * 3.0) as i8
+                    let jitter: i8 = ((((h16 as i32) * 2 - 65536) * 3) / 65536) as i8;
+                    px[0] = px[0].saturating_add_signed(jitter);
+                    px[1] = px[1].saturating_add_signed(jitter);
+                    px[2] = px[2].saturating_add_signed(jitter);
                 }
+            };
+            if w * h >= 128_000 {
+                modified.par_chunks_exact_mut(row_bytes).enumerate().for_each(do_row);
+            } else {
+                modified.chunks_exact_mut(row_bytes).enumerate().for_each(do_row);
             }
         }
         working_buf = Some(modified);
@@ -734,15 +812,11 @@ pub fn execute_binary_frame(header: &BinaryProcessHeader, pixel_data: &[u8]) -> 
         header.width,
         header.height,
         final_input,
-        &mut out_bytes,
+        out_bytes,
         &header.algorithm,
         &header.palette,
         &raw_params,
     )?;
 
-    if !header.effect_stack.is_empty() {
-        apply_effect_stack_raw(header.width, header.height, &mut out_bytes, &header.effect_stack);
-    }
-
-    Ok(out_bytes)
+    Ok(())
 }

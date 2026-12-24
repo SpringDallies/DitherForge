@@ -580,14 +580,31 @@ const getStoredSidebarWidth = (): number => {
   return 356;
 };
 
+const VALID_THEMES = new Set([
+  'dark_pro',
+  'dark',
+  'light_pro',
+  'nord',
+  'evergreen',
+  'gruvbox',
+  'catppuccin_mocha',
+  'tokyo_night',
+  'kanagawa_wave',
+  'rose_pine',
+  'dracula',
+  'monokai_pro',
+  'solarized_dark',
+  'one_dark',
+]);
+
 const getStoredTheme = (): string => {
   try {
     if (typeof window !== 'undefined') {
       const p = new URLSearchParams(window.location.search).get('theme');
-      if (p) return p;
+      if (p && VALID_THEMES.has(p)) return p;
     }
     const theme = localStorage.getItem(STORAGE_KEY_THEME);
-    if (theme) return theme;
+    if (theme && VALID_THEMES.has(theme)) return theme;
   } catch {}
   return 'dark_pro';
 };
@@ -1379,9 +1396,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   devLogs: [],
   addDevLog: (level, category, msg, durationMs) =>
     set((state) => {
-      const time = new Date().toLocaleTimeString('en-US', { hour12: false });
-      const next = [...state.devLogs, { level, category, msg, time, durationMs }];
-      return { devLogs: next.slice(-1000) };
+      const now = new Date();
+      const hh = now.getHours();
+      const mm = now.getMinutes();
+      const ss = now.getSeconds();
+      const time = `${hh < 10 ? '0' : ''}${hh}:${mm < 10 ? '0' : ''}${mm}:${ss < 10 ? '0' : ''}${ss}`;
+      const prev = state.devLogs;
+      const entry = { level, category, msg, time, durationMs };
+      const next = prev.length >= 1000 ? [...prev.slice(-999), entry] : [...prev, entry];
+      return { devLogs: next };
     }),
   clearDevLogs: () => set({ devLogs: [] }),
 

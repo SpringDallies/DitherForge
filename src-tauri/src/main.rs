@@ -3,7 +3,7 @@
 
 use ditherforge::{
     algorithms, effects, engine, ffmpeg, palette,
-    execute_binary_frame, validate_image_dimensions,
+    execute_binary_frame, execute_binary_frame_into, validate_image_dimensions,
     BinaryProcessHeader,
 };
 use serde::Deserialize;
@@ -27,14 +27,18 @@ use tauri::ipc::{InvokeBody, Request, Response};
 static SOURCE_IMAGE_CACHE: Mutex<Vec<(Arc<Vec<u8>>, u32, u32)>> = Mutex::new(Vec::new());
 const MAX_SOURCE_CACHE_ENTRIES: usize = 4;
 
-fn upsert_source_cache(rgba_bytes: Vec<u8>, width: u32, height: u32) {
+fn upsert_source_cache_arc(rgba_bytes: Arc<Vec<u8>>, width: u32, height: u32) {
     let mut cache = SOURCE_IMAGE_CACHE.lock().unwrap();
     if let Some(idx) = cache.iter().position(|(_, cw, ch)| *cw == width && *ch == height) {
         cache.remove(idx);
     } else if cache.len() >= MAX_SOURCE_CACHE_ENTRIES {
         cache.remove(0);
     }
-    cache.push((Arc::new(rgba_bytes), width, height));
+    cache.push((rgba_bytes, width, height));
+}
+
+fn upsert_source_cache(rgba_bytes: Vec<u8>, width: u32, height: u32) {
+    upsert_source_cache_arc(Arc::new(rgba_bytes), width, height);
 }
 
 #[derive(serde::Serialize)]
@@ -158,9 +162,31 @@ fn decode_and_cache_source(bytes: &[u8]) -> Result<(), String> {
 async fn set_source_image_raw(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => {
-            let owned = bytes.to_vec();
+            if bytes.len() < 8 {
+                return Err("Payload too short: missing width/height header".to_string());
+            }
+            let width = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+            let height = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+            validate_image_dimensions(width, height)?;
+            let pixel_data = &bytes[8..];
+            let expected_len = (width as usize) * (height as usize) * 4;
+            if pixel_data.len() == expected_len {
+                // Single allocation: copy straight into cache without intermediate owned header+pixels buffer
+                upsert_source_cache(pixel_data.to_vec(), width, height);
+                return Ok(());
+            }
+            let encoded_owned = pixel_data.to_vec();
             tauri::async_runtime::spawn_blocking(move || {
-                decode_and_cache_source(&owned)
+                let img = image::load_from_memory(&encoded_owned)
+                    .map_err(|e| format!("Source image size mismatch (got {} bytes, expected {} raw RGBA) and not a valid encoded image: {}", encoded_owned.len(), expected_len, e))?
+                    .to_rgba8();
+                let rgba_bytes = if img.width() != width || img.height() != height {
+                    image::imageops::resize(&img, width, height, FilterType::Triangle).into_raw()
+                } else {
+                    img.into_raw()
+                };
+                upsert_source_cache(rgba_bytes, width, height);
+                Ok(())
             })
             .await
             .map_err(|e| format!("set_source_image_raw task panicked: {e}"))?
@@ -191,7 +217,7 @@ async fn set_source_image(image_base64: String, width: u32, height: u32) -> Resu
     .map_err(|e| format!("set_source_image task panicked: {e}"))?
 }
 
-fn parse_and_exec_raw(raw_bytes: &[u8]) -> Result<Response, String> {
+fn parse_raw_header_and_pixels(raw_bytes: &[u8]) -> Result<(BinaryProcessHeader, Arc<Vec<u8>>), String> {
     if raw_bytes.len() < 4 {
         return Err("Payload too short: missing header length".to_string());
     }
@@ -201,14 +227,20 @@ fn parse_and_exec_raw(raw_bytes: &[u8]) -> Result<Response, String> {
     }
     let header: BinaryProcessHeader = serde_json::from_slice(&raw_bytes[4..4 + header_len])
         .map_err(|e| format!("Failed to parse metadata header: {}", e))?;
-    let pixel_data = &raw_bytes[4 + header_len..];
+    // Single pixel allocation: shared via Arc between SOURCE_IMAGE_CACHE and the worker task
+    let pixels = Arc::new(raw_bytes[4 + header_len..].to_vec());
+    Ok((header, pixels))
+}
+
+fn parse_and_exec_raw(raw_bytes: &[u8]) -> Result<Response, String> {
+    let (header, pixel_arc) = parse_raw_header_and_pixels(raw_bytes)?;
     let expected_len = (header.width as usize)
         .saturating_mul(header.height as usize)
         .saturating_mul(4);
-    if header.width > 0 && header.height > 0 && pixel_data.len() == expected_len {
-        upsert_source_cache(pixel_data.to_vec(), header.width, header.height);
+    if header.width > 0 && header.height > 0 && pixel_arc.len() == expected_len {
+        upsert_source_cache_arc(Arc::clone(&pixel_arc), header.width, header.height);
     }
-    let out_bytes = execute_binary_frame(&header, pixel_data)?;
+    let out_bytes = execute_binary_frame(&header, &pixel_arc)?;
     Ok(Response::new(out_bytes))
 }
 
@@ -218,10 +250,20 @@ async fn process_image_binary(request: Request<'_>) -> Result<Response, String> 
         InvokeBody::Raw(bytes) => {
             #[cfg(debug_assertions)]
             eprintln!("[process_image_binary] InvokeBody::Raw ({} bytes)", bytes.len());
-            let raw_owned = bytes.to_vec();
-            tauri::async_runtime::spawn_blocking(move || parse_and_exec_raw(&raw_owned))
-                .await
-                .map_err(|e| format!("Frame processing task panicked: {}", e))?
+            // Parse header directly from borrowed IPC buffer and copy pixel bytes only ONCE
+            let (header, pixel_arc) = parse_raw_header_and_pixels(bytes)?;
+            let expected_len = (header.width as usize)
+                .saturating_mul(header.height as usize)
+                .saturating_mul(4);
+            if header.width > 0 && header.height > 0 && pixel_arc.len() == expected_len {
+                upsert_source_cache_arc(Arc::clone(&pixel_arc), header.width, header.height);
+            }
+            tauri::async_runtime::spawn_blocking(move || {
+                let out_bytes = execute_binary_frame(&header, &pixel_arc)?;
+                Ok(Response::new(out_bytes))
+            })
+            .await
+            .map_err(|e| format!("Frame processing task panicked: {}", e))?
         }
         InvokeBody::Json(val) => {
             #[cfg(debug_assertions)]
@@ -401,31 +443,33 @@ async fn process_animation_batch(request: Request<'_>) -> Result<Response, Strin
                 all_out[f_idx * frame_bytes..(f_idx + 1) * frame_bytes].copy_from_slice(&processed);
             }
         } else {
-            // Parallel processing for all other effect stacks
+            // Parallel processing for all other effect stacks (zero per-frame output Vec alloc/copy)
+            let base_has_enabled_effects = batch.base_header.effect_stack.iter().any(|eff| eff.enabled);
             all_out
                 .par_chunks_exact_mut(frame_bytes)
                 .enumerate()
                 .try_for_each(|(f_idx, out_chunk)| -> Result<(), String> {
-                    let mut frame_header = if let Some(ref fh) = batch.frames_headers {
-                        if f_idx < fh.len() {
-                            fh[f_idx].clone()
+                    let frame_seed = base_seed.wrapping_add(f_idx as u32);
+                    let slice = &payload[f_idx * frame_bytes..(f_idx + 1) * frame_bytes];
+                    let has_per_frame = batch.frames_headers.as_ref().map(|fh| f_idx < fh.len()).unwrap_or(false);
+                    if !has_per_frame && !base_has_enabled_effects {
+                        execute_binary_frame_into(&batch.base_header, slice, out_chunk, Some(frame_seed))
+                    } else {
+                        let mut frame_header = if let Some(ref fh) = batch.frames_headers {
+                            if f_idx < fh.len() {
+                                fh[f_idx].clone()
+                            } else {
+                                batch.base_header.clone()
+                            }
                         } else {
                             batch.base_header.clone()
+                        };
+                        frame_header.temporal_seed = Some(frame_seed);
+                        for eff in &mut frame_header.effect_stack {
+                            eff.offset_seed(f_idx as u32);
                         }
-                    } else {
-                        batch.base_header.clone()
-                    };
-                    let frame_seed = base_seed.wrapping_add(f_idx as u32);
-                    frame_header.temporal_seed = Some(frame_seed);
-
-                    for eff in &mut frame_header.effect_stack {
-                        eff.offset_seed(f_idx as u32);
+                        execute_binary_frame_into(&frame_header, slice, out_chunk, Some(frame_seed))
                     }
-
-                    let slice = &payload[f_idx * frame_bytes..(f_idx + 1) * frame_bytes];
-                    let processed = execute_binary_frame(&frame_header, slice)?;
-                    out_chunk.copy_from_slice(&processed);
-                    Ok(())
                 })?;
         }
 
@@ -755,12 +799,12 @@ fn show_main_window(window: tauri::Window) {
 fn main() {
     #[cfg(target_os = "linux")]
     {
-        // Prevents WebKitGTK DMA-BUF framebuffer flicker on open/resize/close on Linux (Intel/Mesa/Wayland/X11)
-        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-        }
-        if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
-            std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+        // Keep WebKitGTK's GPU DMA-BUF renderer & hardware compositor enabled by default on Linux.
+        // Forcing WEBKIT_DISABLE_DMABUF_RENDERER=1 or WEBKIT_DISABLE_COMPOSITING_MODE=1 severely degrades
+        // scroll/zoom performance and can stall WebKitGTK 2.44+ on Wayland/Mesa.
+        // Users on legacy drivers with framebuffer flicker can still opt in via env var.
+        if std::env::var_os("WEBKIT_FORCE_COMPOSITING_MODE").is_none() {
+            std::env::set_var("WEBKIT_FORCE_COMPOSITING_MODE", "1");
         }
     }
 

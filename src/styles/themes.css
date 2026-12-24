@@ -99,10 +99,44 @@
   --radius-pill: 9999px;
   --corner-shape: squircle;
 
-    /* ─── Default Background (used before data-theme loads) ─── */
-    --bg-primary: #333333;
-    --bg-secondary: #444444;
-    --text-main: #DEDEDE;
+  /* ─── Complete Default Theme Fallback (matches dark_pro; prevents unstyled UI on unknown/stale theme) ─── */
+  --bg-primary: #0D0E11;
+  --bg-secondary: #15171C;
+  --bg-panel: #15171C;
+  --bg-tertiary: #1E2028;
+  --bg-control: #1E2028;
+  --bg-raised: #282B36;
+  --bg-hover: #282B36;
+  --bg-active: #323644;
+  --border-color: #282B36;
+  --border-secondary: #2E323F;
+  --border-soft: #20232C;
+  --border-raised: #383D4D;
+  --border-hover: #4A5166;
+  --border-focus: #5B637A;
+  --text-main: #F4F5F8;
+  --text-secondary: #D8DCE6;
+  --text-muted: #9EA4B8;
+  --text-dim: #D8DCE6;
+  --text-disabled: #525769;
+  --text-on-accent: #0D0E11;
+  --accent-primary: #E2E4EB;
+  --accent-hover: #FFFFFF;
+  --accent-secondary: #2E323F;
+  --accent-cyan: #94E2D5;
+  --accent-amber: #F9E2AF;
+  --accent-pink: #F5C2E7;
+  --accent-blue: #89B4FA;
+  --canvas-bg: #0D0E11;
+  --canvas-checker-1: #0D0E11;
+  --canvas-checker-2: #15171C;
+  --status-info: #89B4FA;
+  --status-warning: #F9E2AF;
+  --status-error: #F38BA8;
+  --status-ok: #A6E3A1;
+  --scrollbar-thumb: #282B36;
+  --scrollbar-thumb-hover: #5B637A;
+  color-scheme: dark;
 
     /* ─── Motion ─── */
   --transition-fast: 120ms ease;

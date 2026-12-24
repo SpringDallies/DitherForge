@@ -145,7 +145,6 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({ onOpenSettings }) => {
   const resetAllAdjustments = useAppStore((state) => state.resetAllAdjustments);
   const fitToViewport = useAppStore((state) => state.fitToViewport);
   const resetZoom = useAppStore((state) => state.resetZoom);
-  const zoom = useAppStore((state) => state.zoom);
   const setZoom = useAppStore((state) => state.setZoom);
 
   const canUndo = useAppStore((state) => state.canUndo);
@@ -179,14 +178,16 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({ onOpenSettings }) => {
   const handleZoomIn = useCallback(() => {
     const s = getStoredSettings();
     const mode = normalizeViewportZoomMode(s.viewportZoomMode);
-    requestViewportZoomTo(computeStepZoom(zoom, 1, mode, { speed: s.viewportZoomSpeed }));
-  }, [zoom]);
+    const curZoom = useAppStore.getState().zoom;
+    requestViewportZoomTo(computeStepZoom(curZoom, 1, mode, { speed: s.viewportZoomSpeed }));
+  }, []);
 
   const handleZoomOut = useCallback(() => {
     const s = getStoredSettings();
     const mode = normalizeViewportZoomMode(s.viewportZoomMode);
-    requestViewportZoomTo(computeStepZoom(zoom, -1, mode, { speed: s.viewportZoomSpeed }));
-  }, [zoom]);
+    const curZoom = useAppStore.getState().zoom;
+    requestViewportZoomTo(computeStepZoom(curZoom, -1, mode, { speed: s.viewportZoomSpeed }));
+  }, []);
 
   const handleResetZoomOneToOne = useCallback(() => {
     const mode = normalizeViewportZoomMode(getStoredSettings().viewportZoomMode);

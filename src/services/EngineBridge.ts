@@ -375,18 +375,26 @@ class EngineBridgeService {
     return this.lastBackend;
   }
 
+  private isTauriCached: boolean | null = null;
+
   /**
    * Detects whether the application is running inside a Tauri webview.
    */
   public isTauri(): boolean {
+    if (this.isTauriCached !== null) return this.isTauriCached;
     if (typeof window === 'undefined') return false;
     const w = window as any;
+    let detected = false;
     try {
-      if (typeof checkTauri === 'function' && checkTauri()) return true;
+      if (typeof checkTauri === 'function' && checkTauri()) detected = true;
     } catch {
       // ignore
     }
-    return Boolean(w.isTauri || w.__TAURI_INTERNALS__ || w.__TAURI__);
+    if (!detected) {
+      detected = Boolean(w.isTauri || w.__TAURI_INTERNALS__ || w.__TAURI__);
+    }
+    this.isTauriCached = detected;
+    return detected;
   }
 
   /**
@@ -724,9 +732,9 @@ class EngineBridgeService {
   private arrayBufferToBase64(buffer: ArrayBuffer, byteOffset: number, byteLength: number): string {
     const bytes = new Uint8Array(buffer, byteOffset, byteLength);
     let binary = '';
-    const chunkSize = 0x8000;
+    const chunkSize = 0x4000;
     for (let i = 0; i < bytes.length; i += chunkSize) {
-      binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunkSize)));
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize) as unknown as number[]);
     }
     return btoa(binary);
   }
@@ -1019,9 +1027,9 @@ class EngineBridgeService {
    */
   private uint8ToBase64(bytes: Uint8Array): string {
     let binary = '';
-    const chunkSize = 0x8000;
+    const chunkSize = 0x4000;
     for (let i = 0; i < bytes.length; i += chunkSize) {
-      binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunkSize)));
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize) as unknown as number[]);
     }
     return btoa(binary);
   }
@@ -1126,13 +1134,17 @@ class EngineBridgeService {
 let scratchBuffer = new ArrayBuffer(0);
 let scratchView = new Uint8Array(scratchBuffer);
 const sharedEncoder = new TextEncoder();
-const headerEncodeBuf = new Uint8Array(16384);
+let headerEncodeBuf = new Uint8Array(16384);
 
 export function packBinaryPayload(
   headerObj: Record<string, unknown>,
   pixelData: Uint8ClampedArray | Uint8Array
 ): Uint8Array {
   const jsonStr = JSON.stringify(headerObj);
+  const maxHeaderBytes = jsonStr.length * 3;
+  if (headerEncodeBuf.byteLength < maxHeaderBytes) {
+    headerEncodeBuf = new Uint8Array(Math.max(maxHeaderBytes, headerEncodeBuf.byteLength * 2));
+  }
   const { written: headerLen } = sharedEncoder.encodeInto(jsonStr, headerEncodeBuf);
   const totalLen = 4 + headerLen + pixelData.byteLength;
 

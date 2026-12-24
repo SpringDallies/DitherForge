@@ -17,26 +17,78 @@ pub fn redmean_dist_sq(r1: f32, g1: f32, b1: f32, r2: f32, g2: f32, b2: f32) -> 
     (2.0 + r_bar / 256.0) * dr * dr + 4.0 * dg * dg + (2.0 + (255.0 - r_bar) / 256.0) * db * db
 }
 
-/// FastPaletteLUT: 1:1 Rust equivalent of JavaScript FastPaletteLUT in palette.js
-#[derive(Clone, Debug)]
-pub struct FastPaletteLUT {
+/// Palette-only immutable lookup data cached strictly by palette bytes
+/// (independent of threshold_bias so Threshold slider drags hit the cache 100% of the time).
+#[derive(Debug)]
+pub struct PaletteCore {
     pub raw_palette: Vec<[u8; 3]>,
     pub palette_size: usize,
     pub luminances: Vec<f32>,
     pub luminances_f64: Vec<f64>,
-    pub threshold_bias: f32,
     pub sorted_palette: Vec<[u8; 3]>,
     pub sorted_luminances: Vec<f32>,
     pub sorted_luminances_f64: Vec<f64>,
     pub sorted_to_orig: Vec<usize>,
     pub is_tonal_ramp: bool,
-    pub table: Vec<u8>, // 32 * 32 * 32 * 3 bytes (96 KB)
+    table_lazy: OnceLock<Vec<u8>>, // 32 * 32 * 32 * 3 bytes (96 KB), built lazily on first 3D match
+}
+
+impl PaletteCore {
+    #[inline]
+    pub fn table(&self) -> &[u8] {
+        self.table_lazy.get_or_init(|| {
+            let mut table = vec![0u8; 32 * 32 * 32 * 3];
+            for r in 0..32 {
+                let r_val = ((r << 3) + 4) as f32;
+                let r_off = r * 1024;
+                for g in 0..32 {
+                    let g_val = ((g << 3) + 4) as f32;
+                    let rg_off = r_off + g * 32;
+                    for b in 0..32 {
+                        let b_val = ((b << 3) + 4) as f32;
+                        let mut min_dist = f32::INFINITY;
+                        let mut best = self.raw_palette[0];
+                        for p in &self.raw_palette {
+                            let d = redmean_dist_sq(
+                                r_val, g_val, b_val,
+                                p[0] as f32, p[1] as f32, p[2] as f32,
+                            );
+                            if d < min_dist {
+                                min_dist = d;
+                                best = *p;
+                            }
+                        }
+                        let idx = (rg_off + b) * 3;
+                        table[idx] = best[0];
+                        table[idx + 1] = best[1];
+                        table[idx + 2] = best[2];
+                    }
+                }
+            }
+            table
+        }).as_slice()
+    }
+}
+
+/// FastPaletteLUT: 1:1 Rust equivalent of JavaScript FastPaletteLUT in palette.js
+#[derive(Clone, Debug)]
+pub struct FastPaletteLUT {
+    core: Arc<PaletteCore>,
+    pub threshold_bias: f32,
+}
+
+impl std::ops::Deref for FastPaletteLUT {
+    type Target = PaletteCore;
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
 }
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-const MAX_LUT_CACHE: usize = 16;
-static LUT_CACHE: OnceLock<Mutex<Vec<(Vec<[u8; 4]>, f32, Arc<FastPaletteLUT>)>>> = OnceLock::new();
+const MAX_LUT_CACHE: usize = 32;
+static LUT_CACHE: OnceLock<Mutex<Vec<(Vec<[u8; 4]>, Arc<PaletteCore>)>>> = OnceLock::new();
 
 pub fn clear_lut_cache() {
     if let Some(mutex) = LUT_CACHE.get() {
@@ -56,10 +108,11 @@ impl FastPaletteLUT {
 
         let cache_mutex = LUT_CACHE.get_or_init(|| Mutex::new(Vec::with_capacity(MAX_LUT_CACHE)));
         if let Ok(guard) = cache_mutex.lock() {
-            if let Some((_, _, cached_lut)) = guard.iter().find(|(pal, b, _)| {
-                pal.as_slice() == palette && (b - threshold_bias).abs() < 1e-4
-            }) {
-                return cached_lut.clone();
+            if let Some((_, cached_core)) = guard.iter().find(|(pal, _)| pal.as_slice() == palette) {
+                return Arc::new(Self {
+                    core: Arc::clone(cached_core),
+                    threshold_bias,
+                });
             }
         }
 
@@ -99,91 +152,88 @@ impl FastPaletteLUT {
         }
         let is_tonal_ramp = is_mono;
 
-        // 32x32x32 Fast Redmean Lookup Table for instant O(1) 3D nearest matches
-        let mut table = vec![0u8; 32 * 32 * 32 * 3];
-        for r in 0..32 {
-            let r_val = ((r << 3) + 4) as f32;
-            for g in 0..32 {
-                let g_val = ((g << 3) + 4) as f32;
-                for b in 0..32 {
-                    let b_val = ((b << 3) + 4) as f32;
-                    let mut min_dist = f32::INFINITY;
-                    let mut best = raw_palette[0];
-                    for p in &raw_palette {
-                        let d = redmean_dist_sq(r_val, g_val, b_val, p[0] as f32, p[1] as f32, p[2] as f32);
-                        if d < min_dist {
-                            min_dist = d;
-                            best = *p;
-                        }
-                    }
-                    let idx = (r * 1024 + g * 32 + b) * 3;
-                    table[idx] = best[0];
-                    table[idx + 1] = best[1];
-                    table[idx + 2] = best[2];
-                }
-            }
-        }
-
-        let built = Arc::new(Self {
+        let core = Arc::new(PaletteCore {
             raw_palette,
             palette_size,
             luminances,
             luminances_f64,
-            threshold_bias,
             sorted_palette,
             sorted_luminances,
             sorted_luminances_f64,
             sorted_to_orig,
             is_tonal_ramp,
-            table,
+            table_lazy: OnceLock::new(),
         });
 
         if let Ok(mut guard) = cache_mutex.lock() {
+            if let Some((_, existing)) = guard.iter().find(|(pal, _)| pal.as_slice() == palette) {
+                return Arc::new(Self {
+                    core: Arc::clone(existing),
+                    threshold_bias,
+                });
+            }
             if guard.len() >= MAX_LUT_CACHE {
                 guard.remove(0);
             }
-            guard.push((palette.to_vec(), threshold_bias, built.clone()));
+            guard.push((palette.to_vec(), Arc::clone(&core)));
         }
 
-        built
+        Arc::new(Self {
+            core,
+            threshold_bias,
+        })
+    }
+
+    #[inline(always)]
+    pub fn table(&self) -> &[u8] {
+        self.core.table()
     }
 
     #[inline(always)]
     pub fn inline_match(&self, r: f32, g: f32, b: f32) -> [u8; 3] {
+        let table = self.core.table();
         let ir = ((r.round() as i32) >> 3).clamp(0, 31) as usize;
         let ig = ((g.round() as i32) >> 3).clamp(0, 31) as usize;
         let ib = ((b.round() as i32) >> 3).clamp(0, 31) as usize;
         let idx = (ir * 1024 + ig * 32 + ib) * 3;
-        [self.table[idx], self.table[idx + 1], self.table[idx + 2]]
+        [table[idx], table[idx + 1], table[idx + 2]]
     }
 
     #[inline(always)]
     pub fn inline_match_u8(&self, r: u8, g: u8, b: u8) -> [u8; 3] {
+        let table = self.core.table();
         let ir = (r as usize) >> 3;
         let ig = (g as usize) >> 3;
         let ib = (b as usize) >> 3;
         let idx = (ir * 1024 + ig * 32 + ib) * 3;
-        [self.table[idx], self.table[idx + 1], self.table[idx + 2]]
+        [table[idx], table[idx + 1], table[idx + 2]]
     }
 
     #[inline(always)]
     pub fn inline_match_f64(&self, r: f64, g: f64, b: f64) -> [u8; 3] {
+        let table = self.core.table();
         let ir = ((r.round() as i32) >> 3).clamp(0, 31) as usize;
         let ig = ((g.round() as i32) >> 3).clamp(0, 31) as usize;
         let ib = ((b.round() as i32) >> 3).clamp(0, 31) as usize;
         let idx = (ir * 1024 + ig * 32 + ib) * 3;
-        [self.table[idx], self.table[idx + 1], self.table[idx + 2]]
+        [table[idx], table[idx + 1], table[idx + 2]]
     }
 
     #[inline(always)]
     pub fn quantize_lum(&self, cur_lum: f32) -> usize {
         let lums = &self.sorted_luminances;
         let n = self.palette_size;
+        if n <= 1 {
+            return self.sorted_to_orig[0];
+        }
         let bias = self.threshold_bias.clamp(0.05, 0.95);
         let sorted_idx = if cur_lum <= lums[0] {
             0
         } else if cur_lum >= lums[n - 1] {
             n - 1
+        } else if n == 2 {
+            let mid = lums[0] + (lums[1] - lums[0]) * bias;
+            if cur_lum < mid { 0 } else { 1 }
         } else {
             let hi = lums.partition_point(|&l| l < cur_lum).clamp(1, n - 1);
             let i = hi - 1;
@@ -197,11 +247,17 @@ impl FastPaletteLUT {
     pub fn quantize_lum_f64(&self, cur_lum: f64) -> usize {
         let lums = &self.sorted_luminances_f64;
         let n = self.palette_size;
+        if n <= 1 {
+            return self.sorted_to_orig[0];
+        }
         let bias = (self.threshold_bias as f64).clamp(0.05, 0.95);
         let sorted_idx = if cur_lum <= lums[0] {
             0
         } else if cur_lum >= lums[n - 1] {
             n - 1
+        } else if n == 2 {
+            let mid = lums[0] + (lums[1] - lums[0]) * bias;
+            if cur_lum < mid { 0 } else { 1 }
         } else {
             let hi = lums.partition_point(|&l| l < cur_lum).clamp(1, n - 1);
             let i = hi - 1;

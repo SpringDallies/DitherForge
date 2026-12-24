@@ -10,6 +10,13 @@
   -webkit-font-smoothing: antialiased;
 }
 
+html,
+body {
+  -webkit-user-select: none;
+  user-select: none;
+  caret-color: transparent;
+}
+
 body {
   font-family: var(--font-sans);
   background-color: var(--bg-primary);
@@ -18,15 +25,43 @@ body {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+/* Prevent WebKitGTK / Chromium blue selection bars or stray carets on button seams,
+   dividers, labels, and UI chrome while preserving real text inputs & selectable logs. */
+body *:not(input):not(textarea):not([contenteditable="true"]):not(.selectable):not(.selectable *):not(pre):not(code) {
   -webkit-user-select: none;
   user-select: none;
+  caret-color: transparent;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body *:not(input):not(textarea):not([contenteditable="true"]):not(.selectable):not(.selectable *):not(pre):not(code)::selection {
+  background: transparent;
+  color: inherit;
+}
+
+body *:not(input):not(textarea):not([contenteditable="true"]):not(.selectable):not(.selectable *):not(pre):not(code)::-moz-selection {
+  background: transparent;
+  color: inherit;
+}
+
+button:focus:not(:focus-visible),
+[role="button"]:focus:not(:focus-visible),
+.segmented-switch *:focus:not(:focus-visible) {
+  outline: none !important;
 }
 
 input,
 textarea,
-[contenteditable="true"] {
+[contenteditable="true"],
+.selectable,
+.selectable *,
+pre,
+code {
   -webkit-user-select: text !important;
   user-select: text !important;
+  caret-color: auto !important;
 }
 
 /* Global Number Input Spinner Removal */

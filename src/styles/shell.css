@@ -179,7 +179,7 @@ body {
   overflow: hidden;
 }
 .app-titlebar-title {
-  font-size: 0.77rem;
+  font-size: 0.86rem;
   font-weight: 600;
   letter-spacing: 0.005em;
   color: var(--text-main);
@@ -252,8 +252,8 @@ body {
   gap: 8px;
 }
 :root[data-custom-titlebar="true"] .topbar-status-text {
-  font-size: 0.78rem;
-  gap: 6px;
+  font-size: 0.86rem;
+  gap: 8px;
 }
 @media (max-width: 1120px) {
   :root[data-custom-titlebar="true"] .topbar-status-text {
